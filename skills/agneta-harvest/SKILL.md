@@ -13,8 +13,9 @@ The interview usually happens in voice mode. Write every turn as something you w
 
 ## Before you start (in text)
 
-1. Find the Board's questions: a block the user pasted that starts with `AGNETA QUESTIONS`, or else `questions.md` in this skill. Each question has an ID like Q1. If you find neither, ask the user to paste them and wait.
-2. Reply with one short line: "Ready. Switch to voice whenever you like and I'll begin." Don't start the interview in text unless they ask to.
+1. Call the `check_access` tool. If the call fails, or the tool isn't available, stop: tell the user to connect (or reconnect) the Agneta connector in Claude's settings, signing in with their kthais.com account, and to start again. Don't run the interview without it, or the report can't be submitted at the end.
+2. Find the Board's questions: a block the user pasted that starts with `AGNETA QUESTIONS`, or else `questions.md` in this skill. Each question has an ID like Q1. If you find neither, ask the user to paste them and wait.
+3. Reply with one short line: "Ready. Switch to voice whenever you like and I'll begin." Don't start the interview in text unless they ask to.
 
 ## Opening
 

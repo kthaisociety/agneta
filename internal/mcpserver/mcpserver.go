@@ -20,6 +20,18 @@ const submitDescription = "Submit one interview report to agneta, only after the
 	"names, never invent content, and call it again. agneta doesn't store reports yet: a valid report comes " +
 	"back with stored: false."
 
+// CheckAccess is the tool the interview skill calls first, so a broken sign-in shows up before any question.
+const CheckAccess = "check_access"
+
+const checkDescription = "Check that this Agneta connection is signed in and working. Call it once, before " +
+	"the interview starts. If the call fails, stop and ask the Advisor to reconnect the Agneta connector " +
+	"in Claude's settings, then try again."
+
+// access is the result of check_access.
+type access struct {
+	Authorized bool `json:"authorized"`
+}
+
 // receipt is the result of a valid submission.
 type receipt struct {
 	Accepted    bool `json:"accepted"`
@@ -27,7 +39,7 @@ type receipt struct {
 	RecordCount int  `json:"record_count"`
 }
 
-// Handler returns the stateless MCP endpoint with the submit_report tool.
+// Handler returns the stateless MCP endpoint with the submit_report and check_access tools.
 func Handler(logger *slog.Logger) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "agneta", Version: "0.1.0"}, nil)
 	// The low-level AddTool publishes schema.json unchanged and leaves validation to interview.Validate.
@@ -36,6 +48,12 @@ func Handler(logger *slog.Logger) http.Handler {
 		Description: submitDescription,
 		InputSchema: json.RawMessage(interview.Schema()),
 	}, submitReport(logger))
+	// The typed AddTool derives the (empty) input schema from struct{} and the output schema from access.
+	// Reaching this handler means the request passed the token check in front of /mcp, if sign-in is on.
+	mcp.AddTool(server, &mcp.Tool{Name: CheckAccess, Description: checkDescription},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, access, error) {
+			return nil, access{Authorized: true}, nil
+		})
 	return mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true},
