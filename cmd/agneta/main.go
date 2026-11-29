@@ -15,6 +15,7 @@ import (
 	"github.com/kthaisociety/agneta/internal/config"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 	"github.com/kthaisociety/agneta/internal/server"
+	"github.com/kthaisociety/agneta/internal/signin"
 )
 
 func main() {
@@ -40,10 +41,23 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 	if err != nil {
 		return err
 	}
-	return server.Run(ctx, cfg, handler(logger), logger)
+	if cfg.AuthDisabled {
+		// On every line rather than one extra line, so a failed start still logs exactly one line.
+		logger = logger.With("sign_in", "DISABLED, local work only")
+	}
+	return server.Run(ctx, cfg, handler(cfg, logger), logger)
 }
 
-// handler wires every route the service answers.
-func handler(logger *slog.Logger) http.Handler {
-	return server.Routes(mcpserver.Handler(logger))
+// handler wires every route the service answers. With sign-in on, /mcp needs a token and the sign-in
+// routes are added; every other path falls through to server.Routes.
+func handler(cfg config.Config, logger *slog.Logger) http.Handler {
+	mcp := mcpserver.Handler(logger)
+	if cfg.AuthDisabled {
+		return server.Routes(mcp)
+	}
+	sv := signin.New(cfg.PublicURL)
+	mux := http.NewServeMux()
+	sv.Register(mux)
+	mux.Handle("/", server.Routes(sv.Protect(mcp)))
+	return mux
 }
