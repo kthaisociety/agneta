@@ -15,6 +15,8 @@ import (
 const (
 	accessLifetime  = time.Hour
 	refreshLifetime = 30 * 24 * time.Hour
+	// codeLifetime is how long Claude has to trade an authorization code for tokens; it does so at once.
+	codeLifetime = time.Minute
 )
 
 // errNoGrant is returned when tokens are asked for a grant the store doesn't have.
@@ -35,6 +37,17 @@ type token struct {
 	expires time.Time
 }
 
+// code is what a one-time authorization code points to: the grant it's for, and what Claude must prove
+// when it trades the code at /oauth/token.
+type code struct {
+	grantID string
+	// challenge is Claude's PKCE code_challenge: the S256 hash of a secret only Claude knows.
+	challenge string
+	// redirectURI is where the code was sent; the trade must name the same one.
+	redirectURI string
+	expires     time.Time
+}
+
 // Store holds grants and agneta's tokens. Tokens are kept only as hashes (hashToken), never as given out.
 // Each HTTP request runs in its own goroutine, and they all share one Store.
 // In memory, a restart disconnects every Advisor; move to Postgres together with report storage.
@@ -43,6 +56,7 @@ type Store struct {
 	grants  map[string]Grant // grant ID → grant
 	access  map[string]token // hashToken(access token) → token
 	refresh map[string]token // hashToken(refresh token) → token
+	codes   map[string]code  // hashToken(authorization code) → code
 }
 
 // NewStore returns an empty store, ready to use.
@@ -51,6 +65,7 @@ func NewStore() *Store {
 		grants:  make(map[string]Grant),
 		access:  make(map[string]token),
 		refresh: make(map[string]token),
+		codes:   make(map[string]code),
 	}
 }
 
@@ -101,8 +116,7 @@ func (s *Store) LookupAccess(access string, now time.Time) (grantID string, ok b
 	return accessToken.grantID, true
 }
 
-// TakeRefresh returns the grant ID behind a refresh token, under the same conditions as LookupAccess,
-// and removes the token: a refresh token works only once.
+// TakeRefresh returns the grant ID behind a refresh token, under the same conditions as LookupAccess, and removes the token.
 func (s *Store) TakeRefresh(refresh string, now time.Time) (grantID string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -129,6 +143,45 @@ func (s *Store) DeleteGrant(grantID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.grants, grantID)
+}
+
+// AddCode gives out a new one-time authorization code for the grant, valid for codeLifetime from now,
+// and remembers the PKCE challenge and redirect URI that came with Claude's request.
+func (s *Store) AddCode(grantID, challenge, redirectURI string, now time.Time) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	raw := rand.Text()
+	s.codes[hashToken(raw)] = code{
+		grantID:     grantID,
+		challenge:   challenge,
+		redirectURI: redirectURI,
+		expires:     now.Add(codeLifetime),
+	}
+
+	return raw
+}
+
+// TakeCode returns what a code points to, if the code is known, not expired at now, and its grant still
+// exists, and removes the code: an authorization code works only once.
+func (s *Store) TakeCode(raw string, now time.Time) (c code, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := hashToken(raw)
+	c, found := s.codes[key] // on its own line, so c is still there after the if
+	if !found {
+		return code{}, false
+	}
+	delete(s.codes, key) // spent once presented, valid or not
+
+	if now.After(c.expires) {
+		return code{}, false
+	}
+	if _, found := s.grants[c.grantID]; !found {
+		return code{}, false
+	}
+	return c, true
 }
 
 // hashToken returns the SHA-256 of a raw token as hex: the key it's stored under.

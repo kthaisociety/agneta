@@ -131,3 +131,81 @@ func TestStoreIsSafeForConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// withCode returns a store with one grant, its ID, and a fresh authorization code for it issued at t0.
+func withCode(t *testing.T) (s *Store, grantID, raw string) {
+	t.Helper()
+	s = NewStore()
+	grantID = s.AddGrant(Grant{Subject: "is-user-1", Email: "ada@example.com"})
+	raw = s.AddCode(grantID, "the-challenge", "https://claude.ai/api/mcp/auth_callback", t0)
+	if raw == "" {
+		t.Fatal("AddCode returned an empty code")
+	}
+	return s, grantID, raw
+}
+
+// TestCodeWorksOnce checks that a code gives back everything it was issued with, once, then never again.
+func TestCodeWorksOnce(t *testing.T) {
+	s, grantID, raw := withCode(t)
+	c, ok := s.TakeCode(raw, t0.Add(10*time.Second))
+	if !ok {
+		t.Fatal("first TakeCode refused a fresh code")
+	}
+	if c.grantID != grantID || c.challenge != "the-challenge" || c.redirectURI != "https://claude.ai/api/mcp/auth_callback" {
+		t.Errorf("TakeCode = %+v, want grant %q, the challenge and the redirect URI it was issued with", c, grantID)
+	}
+	if _, ok := s.TakeCode(raw, t0.Add(10*time.Second)); ok {
+		t.Error("second TakeCode accepted the same code")
+	}
+}
+
+// TestCodeRejections checks every way a code must fail.
+func TestCodeRejections(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(s *Store, grantID string)
+		code  func(raw string) string
+		now   time.Time
+	}{
+		{"unknown", nil, func(string) string { return "not-a-code" }, t0},
+		{"expired", nil, func(raw string) string { return raw }, t0.Add(codeLifetime + time.Second)},
+		{"grant deleted", func(s *Store, id string) { s.DeleteGrant(id) }, func(raw string) string { return raw }, t0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, grantID, raw := withCode(t)
+			if tt.setup != nil {
+				tt.setup(s, grantID)
+			}
+			if c, ok := s.TakeCode(tt.code(raw), tt.now); ok {
+				t.Errorf("TakeCode accepted it: %+v", c)
+			}
+		})
+	}
+}
+
+// TestCodesAreStoredHashed checks that the raw code never appears as a key in the store.
+func TestCodesAreStoredHashed(t *testing.T) {
+	s, _, raw := withCode(t)
+	if _, stored := s.codes[raw]; stored {
+		t.Error("code stored as given, want only its hash")
+	}
+	if _, stored := s.codes[hashToken(raw)]; !stored {
+		t.Error("code not stored under its hash")
+	}
+}
+
+// TestCodesAreSafeForConcurrentUse trades many codes at once; `go test -race` reports a missing lock.
+func TestCodesAreSafeForConcurrentUse(t *testing.T) {
+	s := NewStore()
+	id := s.AddGrant(Grant{Subject: "is-user", Email: "ada@example.com"})
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.TakeCode(s.AddCode(id, "c", "r", t0), t0)
+		}()
+	}
+	wg.Wait()
+}
