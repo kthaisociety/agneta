@@ -89,14 +89,18 @@ func getHealth(t *testing.T, port int) string {
 	}
 }
 
-// TestRunListensLogsAndStops checks that Run logs the port, answers /health and stops cleanly on cancel.
-func TestRunListensLogsAndStops(t *testing.T) {
+// TestServeListensLogsAndStops checks that Listen and Serve log the port, answer /health and stop cleanly on cancel.
+func TestServeListensLogsAndStops(t *testing.T) {
 	port := freePort(t)
+	listener, err := Listen(config.Config{Port: port})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
 	var log bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, config.Config{Port: port}, Routes(nil), slog.New(slog.NewTextHandler(&log, nil)))
+		done <- Serve(ctx, listener, Routes(nil), slog.New(slog.NewTextHandler(&log, nil)))
 	}()
 
 	if body := getHealth(t, port); body != "ok" {
@@ -106,10 +110,10 @@ func TestRunListensLogsAndStops(t *testing.T) {
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("Run: %v", err)
+			t.Fatalf("Serve: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return after cancel")
+		t.Fatal("Serve did not return after cancel")
 	}
 
 	lines := logLines(&log)
@@ -140,7 +144,7 @@ func TestServeFinishesInFlightRequests(t *testing.T) {
 	addr := listener.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- serve(ctx, listener, slow, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	go func() { served <- Serve(ctx, listener, slow, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
 
 	answer := make(chan string, 1)
 	go func() {
@@ -180,9 +184,9 @@ func TestServeFinishesInFlightRequests(t *testing.T) {
 	select {
 	case err := <-served:
 		if err != nil {
-			t.Fatalf("serve: %v", err)
+			t.Fatalf("Serve: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("serve did not return after shutdown")
+		t.Fatal("Serve did not return after shutdown")
 	}
 }

@@ -35,17 +35,14 @@ func answerHealth(w http.ResponseWriter, _ *http.Request) {
 	io.WriteString(w, "ok")
 }
 
-// Run serves handler on cfg.Host:cfg.Port until ctx is cancelled, logging one line on start and one on stop.
-func Run(ctx context.Context, cfg config.Config, handler http.Handler, logger *slog.Logger) error {
-	listener, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
-	if err != nil {
-		return err
-	}
-	return serve(ctx, listener, handler, logger)
+// Listen binds cfg.Host:cfg.Port, so a taken port stops startup before anything else is set up.
+func Listen(cfg config.Config) (net.Listener, error) {
+	return net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
 }
 
-// serve answers on listener until ctx is cancelled, then lets in-flight requests finish within shutdownLimit.
-func serve(ctx context.Context, listener net.Listener, handler http.Handler, logger *slog.Logger) error {
+// Serve answers on listener until ctx is cancelled, then lets in-flight requests finish within shutdownLimit.
+// It logs one line on start and one on stop, and closes listener.
+func Serve(ctx context.Context, listener net.Listener, handler http.Handler, logger *slog.Logger) error {
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderLimit}
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()

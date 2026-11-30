@@ -7,7 +7,8 @@ server, which validates it and stores its records in Postgres. Nothing reads the
 ## Commands
 
 - Test: `make test` (vet and race-detected tests, as the PR check runs them)
-- Run: `cp .env.example .env`, then `make run`. Every setting comes from the environment (PCR 0005).
+- Run: `cp .env.example .env`, `docker compose up -d`, then `make run`. Every setting comes from the
+  environment (PCR 0005). The service stops at startup if Postgres at `DATABASE_URL` doesn't answer.
 - Image: `docker build -t agneta .`
 - Database: `docker compose up -d` starts local Postgres; `go tool goose up` applies the migrations in
   `internal/db/migrations/` (PCR 0006). `docker compose down` stops it and keeps
