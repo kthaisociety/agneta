@@ -128,7 +128,7 @@ func canonical(t *testing.T, v any) []byte {
 // TestFlowMCPNeedsSignIn checks that with sign-in on, /mcp without a token is refused with the pointer
 // Claude follows to sign in, and that the discovery document is public.
 func TestFlowMCPNeedsSignIn(t *testing.T) {
-	service := httptest.NewServer(handler(config.Config{PublicURL: "https://agneta.example.com"}, quiet))
+	service := httptest.NewServer(handler(config.Config{PublicURL: "https://agneta.example.com", IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet))
 	t.Cleanup(service.Close)
 
 	resp, err := http.Post(service.URL+"/mcp", "application/json", strings.NewReader("{}"))

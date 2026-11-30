@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -41,9 +42,14 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 	if err != nil {
 		return err
 	}
-	if cfg.AuthDisabled {
-		// On every line rather than one extra line, so a failed start still logs exactly one line.
+	// The warnings go on every line rather than one extra line, so a failed start still logs exactly one line.
+	switch {
+	case cfg.AuthDisabled:
 		logger = logger.With("sign_in", "DISABLED, local work only")
+	case cfg.IdentityFake:
+		logger = logger.With("identity", "FAKE, local work and demos only")
+	default:
+		return errors.New("IDENTITY_FAKE must be true: the identity-service client isn't built yet (IT-125)")
 	}
 	return server.Run(ctx, cfg, handler(cfg, logger), logger)
 }
@@ -55,8 +61,12 @@ func handler(cfg config.Config, logger *slog.Logger) http.Handler {
 	if cfg.AuthDisabled {
 		return server.Routes(mcp)
 	}
-	sv := signin.New(cfg.PublicURL)
+	// The fake is the only Identity until the real identity-service client exists; start refuses to run
+	// with sign-in on and IDENTITY_FAKE off.
+	fake := signin.Fake{}
+	sv := signin.New(cfg.PublicURL, fake, cfg.AllowedEmailDomain)
 	mux := http.NewServeMux()
+	fake.Register(mux)
 	sv.Register(mux)
 	mux.Handle("/", server.Routes(sv.Protect(mcp)))
 	return mux

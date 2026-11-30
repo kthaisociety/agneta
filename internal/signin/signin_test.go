@@ -15,7 +15,7 @@ const testURL = "https://agneta.example.com"
 
 // protected returns a service and its Protect-wrapped handler, which answers 200 with the grant ID it was given.
 func protected() (*Service, http.Handler) {
-	sv := New(testURL)
+	sv := New(testURL, Fake{}, "example.com")
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(auth.TokenInfoFromContext(r.Context()).UserID))
 	})
@@ -100,7 +100,7 @@ func getJSON(t *testing.T, sv *Service, path string) map[string]any {
 func TestProtectedResourceMetadata(t *testing.T) {
 	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
 		t.Run(path, func(t *testing.T) {
-			doc := getJSON(t, New(testURL), path)
+			doc := getJSON(t, New(testURL, Fake{}, "example.com"), path)
 			if doc["resource"] != testURL+"/mcp" {
 				t.Errorf("resource = %v, want %s/mcp", doc["resource"], testURL)
 			}
@@ -114,7 +114,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 
 // TestAuthServerMetadata checks the fields Claude needs to sign in with its published client ID.
 func TestAuthServerMetadata(t *testing.T) {
-	doc := getJSON(t, New(testURL), "/.well-known/oauth-authorization-server")
+	doc := getJSON(t, New(testURL, Fake{}, "example.com"), "/.well-known/oauth-authorization-server")
 	checks := map[string]any{
 		"issuer":                                testURL,
 		"authorization_endpoint":                testURL + "/oauth/authorize",

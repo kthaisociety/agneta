@@ -10,15 +10,19 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
-// Service is agneta's sign-in: the discovery documents Claude reads, and the token check on /mcp.
+// Service is agneta's sign-in: the discovery documents Claude reads, the sign-in pages, and the token check
+// on /mcp.
 type Service struct {
-	publicURL string
-	store     *Store
+	publicURL     string
+	store         *Store
+	identity      Identity
+	allowedDomain string
 }
 
 // New returns the sign-in service for agneta running at publicURL, e.g. https://agneta-staging.kthais.com.
-func New(publicURL string) *Service {
-	return &Service{publicURL: publicURL, store: NewStore()}
+// identity is who checks who the Advisor is; only emails in allowedDomain may sign in.
+func New(publicURL string, identity Identity, allowedDomain string) *Service {
+	return &Service{publicURL: publicURL, store: NewStore(), identity: identity, allowedDomain: allowedDomain}
 }
 
 // Register adds the sign-in routes to mux.
@@ -34,6 +38,8 @@ func (sv *Service) Register(mux *http.ServeMux) {
 	mux.Handle("/.well-known/oauth-protected-resource/mcp", resource)
 
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", sv.serveAuthServerMetadata)
+	mux.HandleFunc("GET /oauth/authorize", sv.serveAuthorize)
+	mux.HandleFunc("GET /auth/callback", sv.serveCallback)
 }
 
 // Where to sign in and how. The two last fields make

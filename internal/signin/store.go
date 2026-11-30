@@ -17,6 +17,8 @@ const (
 	refreshLifetime = 30 * 24 * time.Hour
 	// codeLifetime is how long Claude has to trade an authorization code for tokens; it does so at once.
 	codeLifetime = time.Minute
+	// pendingLifetime is how long the Advisor has to finish signing in at identity-service.
+	pendingLifetime = 10 * time.Minute
 )
 
 // errNoGrant is returned when tokens are asked for a grant the store doesn't have.
@@ -48,15 +50,26 @@ type code struct {
 	expires     time.Time
 }
 
+// pending is Claude's sign-in request, remembered while the Advisor's browser is away at identity-service
+// (story steps 7 to 14). It's found again by the state agneta passed to identity-service.
+type pending struct {
+	// claudeState is Claude's own state value, handed back to Claude unchanged with the code.
+	claudeState string
+	challenge   string
+	redirectURI string
+	expires     time.Time
+}
+
 // Store holds grants and agneta's tokens. Tokens are kept only as hashes (hashToken), never as given out.
 // Each HTTP request runs in its own goroutine, and they all share one Store.
 // In memory, a restart disconnects every Advisor; move to Postgres together with report storage.
 type Store struct {
 	mu      sync.Mutex
-	grants  map[string]Grant // grant ID → grant
-	access  map[string]token // hashToken(access token) → token
-	refresh map[string]token // hashToken(refresh token) → token
-	codes   map[string]code  // hashToken(authorization code) → code
+	grants  map[string]Grant   // grant ID → grant
+	access  map[string]token   // hashToken(access token) → token
+	refresh map[string]token   // hashToken(refresh token) → token
+	codes   map[string]code    // hashToken(authorization code) → code
+	pending map[string]pending // hashToken(state sent to identity-service) → pending
 }
 
 // NewStore returns an empty store, ready to use.
@@ -66,6 +79,7 @@ func NewStore() *Store {
 		access:  make(map[string]token),
 		refresh: make(map[string]token),
 		codes:   make(map[string]code),
+		pending: make(map[string]pending),
 	}
 }
 
@@ -182,6 +196,34 @@ func (s *Store) TakeCode(raw string, now time.Time) (c code, ok bool) {
 		return code{}, false
 	}
 	return c, true
+}
+
+// AddPending remembers Claude's request until the Advisor is back from identity-service, and returns the
+// random state to send there.
+func (s *Store) AddPending(p pending, now time.Time) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := rand.Text()
+	p.expires = now.Add(pendingLifetime)
+	s.pending[hashToken(state)] = p
+	return state
+}
+
+// TakePending returns the request behind a state, if it's known and not expired at now, and removes it:
+// each sign-in finishes once.
+func (s *Store) TakePending(state string, now time.Time) (pending, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := hashToken(state)
+	p, found := s.pending[key]
+	if !found {
+		return pending{}, false
+	}
+	delete(s.pending, key)
+	if now.After(p.expires) {
+		return pending{}, false
+	}
+	return p, true
 }
 
 // hashToken returns the SHA-256 of a raw token as hex: the key it's stored under.
