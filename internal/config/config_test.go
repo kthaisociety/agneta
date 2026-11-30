@@ -79,6 +79,7 @@ func TestLoadReadsAuthSettings(t *testing.T) {
 		IdentityInternalURL:  "http://identity.internal:8080",
 		IdentityClientID:     "agneta",
 		IdentityClientSecret: "test-secret",
+		AllowedEmailDomain:   "kthais.com",
 	}
 	if cfg != want {
 		t.Errorf("cfg =\n %+v\nwant\n %+v", cfg, want)
@@ -125,5 +126,39 @@ func TestLoadRejectsInvalidAuthDisabled(t *testing.T) {
 				t.Errorf("error %q does not name AUTH_DISABLED", err)
 			}
 		})
+	}
+}
+
+// TestLoadReadsEmailDomain checks that AUTH_ALLOWED_EMAIL_DOMAIN is trimmed and lowercased.
+func TestLoadReadsEmailDomain(t *testing.T) {
+	cfg, err := Load(env(with(map[string]string{"AUTH_ALLOWED_EMAIL_DOMAIN": " Example.COM "})))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.AllowedEmailDomain != "example.com" {
+		t.Errorf("AllowedEmailDomain = %q, want example.com", cfg.AllowedEmailDomain)
+	}
+}
+
+// TestLoadIdentityFakeNeedsOnlyPublicURL checks that the fake doesn't need identity-service's settings,
+// but still needs PUBLIC_URL.
+func TestLoadIdentityFakeNeedsOnlyPublicURL(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"IDENTITY_FAKE": "true", "PUBLIC_URL": "https://agneta.example.com"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.IdentityFake || cfg.PublicURL != "https://agneta.example.com" {
+		t.Errorf("cfg = %+v, want IdentityFake and PUBLIC_URL set", cfg)
+	}
+	if _, err := Load(env(map[string]string{"IDENTITY_FAKE": "true"})); err == nil || !strings.Contains(err.Error(), "PUBLIC_URL") {
+		t.Errorf("Load without PUBLIC_URL: err = %v, want one naming PUBLIC_URL", err)
+	}
+}
+
+// TestLoadRejectsInvalidIdentityFake checks that IDENTITY_FAKE must be true or false.
+func TestLoadRejectsInvalidIdentityFake(t *testing.T) {
+	_, err := Load(env(with(map[string]string{"IDENTITY_FAKE": "yes"})))
+	if err == nil || !strings.Contains(err.Error(), "IDENTITY_FAKE") {
+		t.Errorf("err = %v, want one naming IDENTITY_FAKE", err)
 	}
 }

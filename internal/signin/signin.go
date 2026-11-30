@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
@@ -66,11 +67,10 @@ func (sv *Service) Protect(next http.Handler) http.Handler {
 // A valid token gives TokenInfo with UserID set to its grant ID; anything else is auth.ErrInvalidToken.
 func (sv *Service) verify(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	// Ok → &auth.TokenInfo{UserID: grantID}, nil.
-	 if grantID, ok := sv.store.LookupAccess(token, time.Now()); !ok {
-		 return nil, auth.ErrInvalidToken
-	 } else {
-		 return &auth.TokenInfo{UserID: grantID}, nil
-	 }
-	
+	if grantID, ok := sv.store.LookupAccess(token, time.Now()); !ok {
+		return nil, auth.ErrInvalidToken
+	} else {
+		return &auth.TokenInfo{UserID: grantID}, nil
+	}
 
 }

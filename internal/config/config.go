@@ -28,7 +28,16 @@ type Config struct {
 	// IdentityClientID and IdentityClientSecret are agneta's credentials as an identity-service client.
 	IdentityClientID     string
 	IdentityClientSecret string
+
+	// IdentityFake swaps identity-service for a fake sign-in page inside agneta, for local work and demos
+	// (IT-125). When true, the Identity* settings above are not read.
+	IdentityFake bool
+	// AllowedEmailDomain is the only email domain that may sign in, e.g. "kthais.com".
+	AllowedEmailDomain string
 }
+
+// defaultEmailDomain is used when AUTH_ALLOWED_EMAIL_DOMAIN is unset.
+const defaultEmailDomain = "kthais.com"
 
 // Load reads the settings through getenv; an invalid PORT is an error naming it, never the default.
 func Load(getenv func(string) string) (Config, error) {
@@ -38,15 +47,18 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg := Config{Host: strings.TrimSpace(getenv("HOST")), Port: port}
 
-	if raw := getenv("AUTH_DISABLED"); raw != "" {
-		disabled, err := strconv.ParseBool(raw)
-		if err != nil {
-			return Config{}, fmt.Errorf("AUTH_DISABLED %q is not true or false", raw)
-		}
-		cfg.AuthDisabled = disabled
+	if cfg.AuthDisabled, err = loadBool(getenv, "AUTH_DISABLED"); err != nil {
+		return Config{}, err
 	}
 	if cfg.AuthDisabled {
 		return cfg, nil // local mode, skip everything below
+	}
+	if cfg.IdentityFake, err = loadBool(getenv, "IDENTITY_FAKE"); err != nil {
+		return Config{}, err
+	}
+	cfg.AllowedEmailDomain = strings.ToLower(strings.TrimSpace(getenv("AUTH_ALLOWED_EMAIL_DOMAIN")))
+	if cfg.AllowedEmailDomain == "" {
+		cfg.AllowedEmailDomain = defaultEmailDomain
 	}
 
 	// Each required setting and the field it fills
@@ -60,12 +72,28 @@ func Load(getenv func(string) string) (Config, error) {
 		{"IDENTITY_CLIENT_ID", &cfg.IdentityClientID},
 		{"IDENTITY_CLIENT_SECRET", &cfg.IdentityClientSecret},
 	}
+	if cfg.IdentityFake {
+		settings = settings[:1] // the fake needs only PUBLIC_URL, to send the browser back to agneta
+	}
 	for _, setting := range settings {
 		if *setting.field, err = required(getenv, setting.name); err != nil {
 			return Config{}, err
 		}
 	}
 	return cfg, nil
+}
+
+// loadBool reads a true/false setting: unset is false, anything but true or false is an error naming it.
+func loadBool(getenv func(string) string, name string) (bool, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return false, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s %q is not true or false", name, raw)
+	}
+	return value, nil
 }
 
 // required returns getenv(name) trimmed, or an error naming the setting if it is empty.
