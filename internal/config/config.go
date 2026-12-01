@@ -16,7 +16,7 @@ type Config struct {
 	Host string
 	// Port is the TCP port the service listens on.
 	Port int
-	// DatabaseURL is the Postgres connection string; required, since every report is stored there.
+	// DatabaseURL is the Postgres connection string. It has no default: Load fails when it is unset or blank.
 	DatabaseURL string
 }
 
