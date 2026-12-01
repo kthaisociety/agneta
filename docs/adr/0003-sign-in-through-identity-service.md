@@ -31,19 +31,32 @@ agneta ──(OAuth #2: agneta is an IS client "agneta")─────▶ ident
     auth method `none`, so Claude uses its published identity.
   - Access tokens live 1 hour and refresh tokens rotate on every use. Both are random strings, stored only
     as hashes.
-- **OAuth #2, agneta to IS.** It's the flow the IS team offered: client `agneta` with a secret, callback
+- **agneta talks to IS only through a small `Identity` interface** (`internal/signin/identity.go`):
+  `SignInURL(state)` (where to send the browser), `Finish(code)` (who signed in: IS user ID, email and IS
+  refresh token) and `Refresh(token)` (a new IS refresh token, or `ErrRevoked`). Nothing else in agneta
+  knows about IS, so its implementation can change without touching the rest.
+  - Until IS is ready, a **fake `Identity` runs inside agneta** (`IDENTITY_FAKE=true`, IT-125): a page where
+    you pick a synthetic person (one who signs in normally, one outside the allowed domain, one revoked at
+    the next refresh). No keys and no tokens to check.
+- **OAuth #2, agneta to IS**, the real `Identity`, built once IS is ready. It's the flow the IS team offered: client `agneta` with a secret, callback
   `PUBLIC_URL/auth/callback`, code + PKCE, and the token exchange over IS's internal URL.
   - agneta verifies the `id_token` (signature against IS's JWKS, `iss`, `aud=agneta`, `exp`) and reads
     `sub` and `email`.
 - **Only `kthais.com`.** An email in any other domain gets a plain page asking the user to reconnect with
-  their kthais.com account. Claude gets no code. The domain is a constant, not a setting.
+  their kthais.com account. Claude gets no code. The domain is the setting `AUTH_ALLOWED_EMAIL_DOMAIN`,
+  default `kthais.com`, because the fake's synthetic people are `@example.com`. The part after the `@` must
+  equal it exactly: no lookalikes or subdomains.
 - **A grant** links an agneta token to the person behind it: their IS user ID, email and IS refresh token.
-  The author of a report comes from the grant, never from the report JSON.
+  The author of a report comes from the grant, never from the report JSON: `submit_report` finds it
+  through the grant ID the token check attaches to the request, refuses if the grant has ended, and never
+  returns or logs it.
 - **Revocation happens at the hourly refresh.** When Claude refreshes its agneta token, agneta refreshes the
   IS token too.
-  - If IS answers `invalid_grant`, agneta deletes the grant and answers `invalid_grant`, and Claude asks
-    the Advisor to reconnect.
-  - Any other IS failure keeps the grant and answers `temporarily_unavailable`.
+  - agneta looks at the refresh token first, asks IS, and spends the token only once IS has answered, so a
+    short IS outage never costs the Advisor their connection. The store's lock is not held during the call.
+  - If IS refuses (`ErrRevoked`), agneta deletes the grant, which ends every token of it, and answers
+    `invalid_grant`, and Claude asks the Advisor to reconnect.
+  - Any other IS failure keeps the grant and the refresh token, and answers `temporarily_unavailable`.
 - **`check_access`**, a new MCP tool, returns `{"authorized": true}`. The interview skill calls it first,
   so a broken connection shows up before the first question.
 - **Grants and tokens live in memory** until the app connects to Postgres (ADR 0002 adds the database, but
@@ -61,9 +74,14 @@ agneta ──(OAuth #2: agneta is an IS client "agneta")─────▶ ident
 - Only claude.ai can connect. Claude Code or another MCP client would need its client ID added, which means
   a new decision.
 - Running only one replica is required while grants live in memory.
-- `AUTH_DISABLED` must never be set in staging or production. Nothing enforces this except review of the
-  deployment config.
+- `AUTH_DISABLED` and `IDENTITY_FAKE` must never be set in staging or production: the fake lets anyone who
+  reaches it sign in. Every log line names either one while it's on; nothing else enforces it. With sign-in
+  on and `IDENTITY_FAKE` off, agneta refuses to start until the real IS client exists.
+- Behind a tunnel to a local agneta, the tunnel must send `Host: 127.0.0.1:<port>` (cloudflared's
+  `--http-host-header`): the MCP SDK refuses other hosts when agneta listens on localhost (DNS rebinding
+  protection). A deployed agneta isn't affected.
 - Still open:
-  - whether custom connectors work in Claude voice mode (to be tested)
   - agneta's public staging host (IT-88)
   - IS confirming that its token response includes an `id_token` with `email`
+- Checked on 2026-12-01: claude.ai signed in through agneta with the fake, and called `check_access` and
+  `submit_report` from a voice chat.
