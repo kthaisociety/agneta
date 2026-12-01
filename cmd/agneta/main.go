@@ -57,14 +57,14 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 // handler wires every route the service answers. With sign-in on, /mcp needs a token and the sign-in
 // routes are added; every other path falls through to server.Routes.
 func handler(cfg config.Config, logger *slog.Logger) http.Handler {
-	mcp := mcpserver.Handler(logger)
 	if cfg.AuthDisabled {
-		return server.Routes(mcp)
+		return server.Routes(mcpserver.Handler(logger, nil))
 	}
 	// The fake is the only Identity until the real identity-service client exists; start refuses to run
 	// with sign-in on and IDENTITY_FAKE off.
 	fake := signin.Fake{}
 	sv := signin.New(cfg.PublicURL, fake, cfg.AllowedEmailDomain)
+	mcp := mcpserver.Handler(logger, sv.Author)
 	mux := http.NewServeMux()
 	fake.Register(mux)
 	sv.Register(mux)
