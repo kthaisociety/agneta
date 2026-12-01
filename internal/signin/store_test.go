@@ -209,3 +209,18 @@ func TestCodesAreSafeForConcurrentUse(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// TestGrantLookup checks that Grant finds a stored grant, and nothing for a deleted or unknown one.
+func TestGrantLookup(t *testing.T) {
+	s, grantID, _, _ := signedIn(t)
+	if g, ok := s.Grant(grantID); !ok || g.Email != "ada@example.com" {
+		t.Errorf("Grant = %+v, %v; want ada's grant, true", g, ok)
+	}
+	s.DeleteGrant(grantID)
+	if _, ok := s.Grant(grantID); ok {
+		t.Error("Grant found a deleted grant")
+	}
+	if _, ok := s.Grant("no-such-grant"); ok {
+		t.Error("Grant found an unknown grant")
+	}
+}

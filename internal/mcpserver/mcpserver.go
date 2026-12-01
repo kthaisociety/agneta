@@ -10,7 +10,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kthaisociety/agneta/internal/interview"
+	"github.com/kthaisociety/agneta/internal/signin"
 )
+
+// Authors finds the person behind a grant ID; signin.Service.Author is one. It is nil when sign-in is off.
+type Authors func(grantID string) (signin.Grant, bool)
 
 // SubmitReport is the tool the interview skill calls with an approved report.
 const SubmitReport = "submit_report"
@@ -39,15 +43,16 @@ type receipt struct {
 	RecordCount int  `json:"record_count"`
 }
 
-// Handler returns the stateless MCP endpoint with the submit_report and check_access tools.
-func Handler(logger *slog.Logger) http.Handler {
+// Handler returns the stateless MCP endpoint with the submit_report and check_access tools. authors finds who
+// is submitting; pass nil when sign-in is off.
+func Handler(logger *slog.Logger, authors Authors) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "agneta", Version: "0.1.0"}, nil)
 	// The low-level AddTool publishes schema.json unchanged and leaves validation to interview.Validate.
 	server.AddTool(&mcp.Tool{
 		Name:        SubmitReport,
 		Description: submitDescription,
 		InputSchema: json.RawMessage(interview.Schema()),
-	}, submitReport(logger))
+	}, submitReport(logger, authors))
 	// The typed AddTool derives the (empty) input schema from struct{} and the output schema from access.
 	// Reaching this handler means the request passed the token check in front of /mcp, if sign-in is on.
 	mcp.AddTool(server, &mcp.Tool{Name: CheckAccess, Description: checkDescription},
@@ -61,8 +66,21 @@ func Handler(logger *slog.Logger) http.Handler {
 }
 
 // submitReport validates the arguments and acknowledges a valid report; problems come back as tool errors.
-func submitReport(logger *slog.Logger) mcp.ToolHandler {
+// With sign-in on, it also finds the author through the grant, and refuses if the grant has ended.
+func submitReport(logger *slog.Logger, authors Authors) mcp.ToolHandler {
 	return func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		// With sign-in on, the token check put the caller's grant ID in TokenInfo. Each pointer on the way can
+		// be nil (sign-in off, or no token), and && stops at the first nil, so nothing is read through one.
+		if authors != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
+			author, ok := authors(req.Extra.TokenInfo.UserID)
+			if !ok {
+				return failed("Your sign-in has ended. Ask the Advisor to reconnect the Agneta connector in " +
+					"Claude's settings, then call submit_report again with the same report."), nil
+			}
+			// The author is stored with the report once reports are stored (IT-120). Never return or log it.
+			_ = author
+		}
+
 		doc := []byte(req.Params.Arguments)
 		if err := interview.Validate(doc); err != nil {
 			return failed("The report is invalid. Fix every problem below and call submit_report again.\n" + err.Error()), nil

@@ -81,3 +81,9 @@ func (sv *Service) verify(_ context.Context, token string, _ *http.Request) (*au
 	}
 
 }
+
+// Author returns who is behind a grant: the person who signed in. Reports take their author from here, never
+// from the report itself. Never return it from a tool, an API or a prompt (AGENTS.md).
+func (sv *Service) Author(grantID string) (Grant, bool) {
+	return sv.store.Grant(grantID)
+}
