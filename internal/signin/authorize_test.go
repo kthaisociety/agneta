@@ -15,7 +15,7 @@ func claudeAuthorize(edit func(url.Values)) string {
 		"response_type":         {"code"},
 		"client_id":             {claudeClientID},
 		"redirect_uri":          {claudeRedirectURI},
-		"code_challenge":        {"the-challenge"},
+		"code_challenge":        {testChallenge},
 		"code_challenge_method": {"S256"},
 		"state":                 {"claude-state"},
 		"resource":              {testURL + "/mcp"},
@@ -59,7 +59,7 @@ func TestAuthorizeRejectsAnythingButClaude(t *testing.T) {
 	}
 }
 
-// signIn runs story steps 6 to 15 for the fake person key: authorize, then the callback the fake sign-in
+// signIn signs the fake person key in through the browser part: authorize, then the callback the fake sign-in
 // page links to. It returns the callback's answer.
 func signIn(t *testing.T, sv *Service, key string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -94,7 +94,7 @@ func TestSignInSendsClaudeACode(t *testing.T) {
 	if !ok {
 		t.Fatal("the code Claude got isn't a valid code")
 	}
-	if c.challenge != "the-challenge" || c.redirectURI != claudeRedirectURI {
+	if c.challenge != testChallenge || c.redirectURI != claudeRedirectURI {
 		t.Errorf("code = %+v, want Claude's challenge and redirect URI", c)
 	}
 	if g := sv.store.grants[c.grantID]; g.Email != "ada@example.com" {

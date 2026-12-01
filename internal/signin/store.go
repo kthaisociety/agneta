@@ -50,8 +50,8 @@ type code struct {
 	expires     time.Time
 }
 
-// pending is Claude's sign-in request, remembered while the Advisor's browser is away at identity-service
-// (story steps 7 to 14). It's found again by the state agneta passed to identity-service.
+// pending is Claude's sign-in request, remembered while the Advisor's browser is away at identity-service.
+// It's found again by the state agneta passed to identity-service.
 type pending struct {
 	// claudeState is Claude's own state value, handed back to Claude unchanged with the code.
 	claudeState string
@@ -150,6 +150,35 @@ func (s *Store) TakeRefresh(refresh string, now time.Time) (grantID string, ok b
 		return "", false
 	}
 	return refreshToken.grantID, true
+}
+
+// PeekRefresh returns the grant behind a refresh token, under the same conditions as TakeRefresh, without
+// spending the token. The refresh asks identity-service first and spends the token only if that works, so an
+// identity-service hiccup doesn't cost the Advisor their connection.
+func (s *Store) PeekRefresh(refresh string, now time.Time) (grantID string, g Grant, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	refreshToken, found := s.refresh[hashToken(refresh)]
+	if !found || now.After(refreshToken.expires) {
+		return "", Grant{}, false
+	}
+	g, found = s.grants[refreshToken.grantID]
+	if !found {
+		return "", Grant{}, false
+	}
+	return refreshToken.grantID, g, true
+}
+
+// SetIdentityRefresh replaces the grant's identity-service refresh token with the new one identity-service
+// gave on refresh. It does nothing if the grant is gone.
+func (s *Store) SetIdentityRefresh(grantID, token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g, found := s.grants[grantID]; found {
+		g.RefreshToken = token
+		s.grants[grantID] = g
+	}
 }
 
 // DeleteGrant removes a grant. Its tokens stop working because the lookups check that the grant exists.

@@ -14,7 +14,7 @@ const (
 	claudeRedirectURI = "https://claude.ai/api/mcp/auth_callback"
 )
 
-// serveAuthorize is where Claude sends the Advisor's browser to sign in (story steps 6 to 8). It checks
+// serveAuthorize is where Claude sends the Advisor's browser to sign in. It checks
 // that the request really comes from Claude, remembers it, and sends the browser on to identity-service.
 //
 // A bad request gets a plain 400 and is never redirected: redirecting to an unchecked redirect_uri would
@@ -47,7 +47,7 @@ func (sv *Service) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, sv.identity.SignInURL(state), http.StatusFound)
 }
 
-// serveCallback is where identity-service sends the browser back after sign-in (story steps 10 to 15).
+// serveCallback is where identity-service sends the browser back after sign-in.
 // It finds Claude's request again, asks identity-service who signed in, checks the email domain, saves the
 // grant, and sends the browser back to Claude with a one-time code.
 func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
@@ -71,8 +71,10 @@ func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Save the user and write the ticket
 	grantID := sv.store.AddGrant(g)
 	code := sv.store.AddCode(grantID, p.challenge, p.redirectURI, time.Now())
+
 	back := url.Values{"code": {code}}
 	if p.claudeState != "" {
 		back.Set("state", p.claudeState)

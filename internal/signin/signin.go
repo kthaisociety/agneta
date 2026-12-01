@@ -40,6 +40,7 @@ func (sv *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", sv.serveAuthServerMetadata)
 	mux.HandleFunc("GET /oauth/authorize", sv.serveAuthorize)
 	mux.HandleFunc("GET /auth/callback", sv.serveCallback)
+	mux.HandleFunc("POST /oauth/token", sv.serveToken)
 }
 
 // Where to sign in and how. The two last fields make
