@@ -13,6 +13,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"github.com/kthaisociety/agneta/internal/config"
+	"github.com/kthaisociety/agneta/internal/db"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 	"github.com/kthaisociety/agneta/internal/server"
 )
@@ -34,13 +35,24 @@ func run(ctx context.Context, getenv func(string) string, stderr io.Writer) int 
 	return 0
 }
 
-// start reads the settings and serves until ctx is cancelled.
+// start reads the settings, binds the port, connects to Postgres and serves until ctx is cancelled.
+// Each step can stop startup, in that order: settings, port, database.
 func start(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
 	cfg, err := config.Load(getenv)
 	if err != nil {
 		return err
 	}
-	return server.Run(ctx, cfg, handler(logger), logger)
+	listener, err := server.Listen(cfg)
+	if err != nil {
+		return err
+	}
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		listener.Close()
+		return err
+	}
+	defer pool.Close()
+	return server.Serve(ctx, listener, handler(logger), logger)
 }
 
 // handler wires every route the service answers.

@@ -7,21 +7,18 @@ Capture what advisors and the board know but never wrote down, so they can be of
 
 The backend is Go 1.27 or later, an MCP server with one tool, `submit_report` (docs/adr/0001). Run the tests the way the PR check does with `make test`.
 
-Run it locally:
+Run it locally. The server needs Postgres: it stops at startup if `DATABASE_URL` doesn't answer.
 
 ```
 cp .env.example .env
+docker compose up -d
+go tool goose up
 make run
 ```
 
-Start a local Postgres and create its tables (the settings come from `.env`):
-
-```
-docker compose up -d
-go tool goose up
-```
-
-The server doesn't use the database yet; the tables are described in docs/adr/0002.
+`docker compose up -d` starts a local Postgres and `go tool goose up` creates its tables (the settings come
+from `.env`). The server connects at startup but doesn't store reports yet; the tables are described in
+docs/adr/0002.
 
 The MCP server serves `GET /health`, which answers `ok`, and the MCP endpoint at `/mcp`. There is no sign-in and no storage connected yet: a valid report is answered with `{"accepted": true, "stored": false, "record_count": N}`, and an invalid one with a tool error listing every bad field. Use synthetic interviews only.
 

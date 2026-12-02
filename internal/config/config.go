@@ -16,15 +16,30 @@ type Config struct {
 	Host string
 	// Port is the TCP port the service listens on.
 	Port int
+	// DatabaseURL is the Postgres connection string; required, since every report is stored there.
+	DatabaseURL string
 }
 
-// Load reads the settings through getenv; an invalid PORT is an error naming it, never the default.
+// Load reads the settings through getenv; an invalid PORT or a missing DATABASE_URL is an error naming it.
 func Load(getenv func(string) string) (Config, error) {
 	port, err := loadPort(getenv("PORT"))
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{Host: strings.TrimSpace(getenv("HOST")), Port: port}, nil
+	databaseURL, err := loadDatabaseURL(getenv("DATABASE_URL"))
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{Host: strings.TrimSpace(getenv("HOST")), Port: port, DatabaseURL: databaseURL}, nil
+}
+
+// loadDatabaseURL gives raw without surrounding spaces, or an error if nothing is left.
+func loadDatabaseURL(raw string) (string, error) {
+	databaseURL := strings.TrimSpace(raw)
+	if databaseURL == "" {
+		return "", fmt.Errorf("DATABASE_URL is not set")
+	}
+	return databaseURL, nil
 }
 
 // loadPort parses raw as a port from 1 to 65535, or gives the default for "".
