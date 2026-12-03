@@ -183,7 +183,6 @@ func (s *Store) SetIdentityRefresh(grantID, token string) {
 
 // Grant returns the grant with this ID, if it still exists.
 func (s *Store) Grant(grantID string) (Grant, bool) {
-	// TODO(step G): lock, look grantID up in s.grants with "comma ok", return what you found.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

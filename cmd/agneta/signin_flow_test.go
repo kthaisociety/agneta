@@ -31,7 +31,7 @@ func serve(t *testing.T, getenv func(string) string, base string) {
 	go func() { exited <- run(ctx, getenv, &stderr) }() // run blocks until the service stops
 
 	t.Cleanup(func() {
-		cancel()                         // like pressing Ctrl-C: the service shuts down and run returns
+		cancel()                         
 		if code := <-exited; code != 0 { // waits until run has returned
 			t.Errorf("the service exited with %d:\n%s", code, stderr.String())
 		}
