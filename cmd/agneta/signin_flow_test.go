@@ -7,59 +7,30 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"html"
-	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kthaisociety/agneta/internal/config"
 )
 
-// serve runs the whole service with getenv, exactly as main does, until the test ends. It returns once the
-// service answers on base.
-func serve(t *testing.T, getenv func(string) string, base string) {
+// serve starts agneta's routes with sign-in on and the fake identity-service, wired the way main wires them,
+// and returns the address Claude would use. It skips run, and with it Postgres: signing in never touches it.
+func serve(t *testing.T) string {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	var stderr bytes.Buffer
-	exited := make(chan int, 1) // run's exit code arrives here when the service stops
-
-	go func() { exited <- run(ctx, getenv, &stderr) }() // run blocks until the service stops
-
-	t.Cleanup(func() {
-		cancel()                         
-		if code := <-exited; code != 0 { // waits until run has returned
-			t.Errorf("the service exited with %d:\n%s", code, stderr.String())
-		}
-	})
-	waitUntilUp(t, base)
-}
-
-// waitUntilUp polls /health until the service answers, failing after 5 seconds.
-func waitUntilUp(t *testing.T, base string) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if resp, err := http.Get(base + "/health"); err == nil {
-			resp.Body.Close()
-			return
-		}
-	}
-	t.Fatal("the service didn't answer /health within 5 seconds")
-}
-
-// freePort returns a TCP port nothing is listening on right now.
-func freePort(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find a free port: %v", err)
-	}
-	defer l.Close()
-	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	// PUBLIC_URL must be the server's own address, which exists only once the server does: the handler is
+	// filled in right after the server starts.
+	var h http.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+	t.Cleanup(srv.Close)
+	h = handler(config.Config{PublicURL: srv.URL, IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet)
+	return srv.URL
 }
 
 // browser follows no redirects, so every hop of the sign-in can be checked.
@@ -107,16 +78,10 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// TestSignInEndToEnd runs agneta with the fake identity-service and walks the whole sign-in as Claude and a
+// TestSignInEndToEnd serves agneta with the fake identity-service and walks the whole sign-in as Claude and a
 // browser would: 401, discovery, authorize, the fake sign-in page, callback, token, then both MCP tools.
 func TestSignInEndToEnd(t *testing.T) {
-	port := freePort(t)
-	base := "http://127.0.0.1:" + port
-	env := map[string]string{
-		"HOST": "127.0.0.1", "PORT": port, "PUBLIC_URL": base,
-		"AUTH_DISABLED": "false", "IDENTITY_FAKE": "true", "AUTH_ALLOWED_EMAIL_DOMAIN": "example.com",
-	}
-	serve(t, func(name string) string { return env[name] }, base)
+	base := serve(t)
 
 	// 1. Claude calls /mcp without a token, and is told where to read how to sign in.
 	resp, err := http.Post(base+"/mcp", "application/json", strings.NewReader("{}"))

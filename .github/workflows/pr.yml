@@ -16,6 +16,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # The image won't start without a reachable Postgres, so the smoke check gets one, like compose.yml's.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: agneta
+          POSTGRES_PASSWORD: agneta
+          POSTGRES_DB: agneta
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agneta -d agneta"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,7 +43,10 @@ jobs:
       - run: docker build -t agneta:ci .
       - name: Smoke check the image
         run: |
-          docker run -d --name agneta -p 8000:8000 agneta:ci
+          # Host network: localhost in the container is the runner, where the service publishes Postgres.
+          docker run -d --name agneta --network host \
+            -e DATABASE_URL='postgres://agneta:agneta@localhost:5432/agneta?sslmode=disable' \
+            agneta:ci
           body=$(curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8000/health) || { docker logs agneta; exit 1; }
           if [ "$body" != "ok" ]; then
             echo "GET /health answered '$body', want 'ok'"

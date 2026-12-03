@@ -14,6 +14,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"github.com/kthaisociety/agneta/internal/config"
+	"github.com/kthaisociety/agneta/internal/db"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 	"github.com/kthaisociety/agneta/internal/server"
 	"github.com/kthaisociety/agneta/internal/signin"
@@ -36,7 +37,8 @@ func run(ctx context.Context, getenv func(string) string, stderr io.Writer) int 
 	return 0
 }
 
-// start reads the settings and serves until ctx is cancelled.
+// start reads the settings, binds the port, connects to Postgres and serves until ctx is cancelled.
+// Each step can stop startup, in that order: settings, sign-in mode, port, database.
 func start(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
 	cfg, err := config.Load(getenv)
 	if err != nil {
@@ -51,7 +53,17 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 	default:
 		return errors.New("IDENTITY_FAKE must be true: the identity-service client isn't built yet (IT-125)")
 	}
-	return server.Run(ctx, cfg, handler(cfg, logger), logger)
+	listener, err := server.Listen(cfg)
+	if err != nil {
+		return err
+	}
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		listener.Close()
+		return err
+	}
+	defer pool.Close()
+	return server.Serve(ctx, listener, handler(cfg, logger), logger)
 }
 
 // handler wires every route the service answers. With sign-in on, /mcp needs a token and the sign-in

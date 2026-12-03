@@ -34,18 +34,25 @@ type Config struct {
 	IdentityFake bool
 	// AllowedEmailDomain is the only email domain that may sign in, e.g. "kthais.com".
 	AllowedEmailDomain string
+
+	// DatabaseURL is the Postgres connection string; required, since every report is stored there.
+	DatabaseURL string
 }
 
 // defaultEmailDomain is used when AUTH_ALLOWED_EMAIL_DOMAIN is unset.
 const defaultEmailDomain = "kthais.com"
 
-// Load reads the settings through getenv; an invalid PORT is an error naming it, never the default.
+// Load reads the settings through getenv; an invalid PORT or a missing DATABASE_URL is an error naming it.
 func Load(getenv func(string) string) (Config, error) {
 	port, err := loadPort(getenv("PORT"))
 	if err != nil {
 		return Config{}, err
 	}
 	cfg := Config{Host: strings.TrimSpace(getenv("HOST")), Port: port}
+	// Before the sign-in settings: the database is needed even with sign-in off.
+	if cfg.DatabaseURL, err = required(getenv, "DATABASE_URL"); err != nil {
+		return Config{}, err
+	}
 
 	if cfg.AuthDisabled, err = loadBool(getenv, "AUTH_DISABLED"); err != nil {
 		return Config{}, err
