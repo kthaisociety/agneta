@@ -29,7 +29,7 @@ type Grant struct {
 	// Subject: Advisor's user ID at identity-service.
 	Subject string
 	Email   string
-	// RefreshToken is the identity-service refresh token, used each time Claude refreshes (step 9).
+	// RefreshToken is the identity-service refresh token, used each time Claude refreshes.
 	RefreshToken string
 }
 

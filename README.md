@@ -5,7 +5,7 @@ Capture what advisors and the board know but never wrote down, so they can be of
 
 ## Development
 
-The backend is Go 1.27 or later, an MCP server with one tool, `submit_report` (docs/adr/0001). Run the tests the way the PR check does with `make test`.
+The backend is Go 1.27 or later, an MCP server with two tools, `check_access` and `submit_report` (docs/adr/0001, 0003). Run the tests the way the PR check does with `make test`.
 
 Run it locally. The server needs Postgres: it stops at startup if `DATABASE_URL` doesn't answer.
 

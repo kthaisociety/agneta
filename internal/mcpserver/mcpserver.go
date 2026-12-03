@@ -3,6 +3,7 @@ package mcpserver
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -31,10 +32,13 @@ const checkDescription = "Check that this Agneta connection is signed in and wor
 	"the interview starts. If the call fails, stop and ask the Advisor to reconnect the Agneta connector " +
 	"in Claude's settings, then try again."
 
-// access is the result of check_access.
-type access struct {
-	Authorized bool `json:"authorized"`
-}
+// checkAccessSchema is check_access's input schema: no arguments. A .json file, like every schema (PCR 0004).
+//
+//go:embed check_access.json
+var checkAccessSchema []byte
+
+// authorized is check_access's whole answer. Reaching the tool at all means the token check let the call in.
+const authorized = `{"authorized":true}`
 
 // receipt is the result of a valid submission.
 type receipt struct {
@@ -53,12 +57,14 @@ func Handler(logger *slog.Logger, authors Authors) http.Handler {
 		Description: submitDescription,
 		InputSchema: json.RawMessage(interview.Schema()),
 	}, submitReport(logger, authors))
-	// The typed AddTool derives the (empty) input schema from struct{} and the output schema from access.
 	// Reaching this handler means the request passed the token check in front of /mcp, if sign-in is on.
-	mcp.AddTool(server, &mcp.Tool{Name: CheckAccess, Description: checkDescription},
-		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, access, error) {
-			return nil, access{Authorized: true}, nil
-		})
+	server.AddTool(&mcp.Tool{
+		Name:        CheckAccess,
+		Description: checkDescription,
+		InputSchema: json.RawMessage(checkAccessSchema),
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: authorized}}}, nil
+	})
 	return mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true},

@@ -23,7 +23,7 @@ import (
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 // connect serves the service's handler with sign-in off and opens an MCP session to it, as a connector would.
-// ponytail: sign-in off until step 10 of IT-118 signs in through a fake identity-service here.
+// Sign-in is off here; signin_flow_test.go covers the sign-in.
 func connect(t *testing.T) *mcp.ClientSession {
 	t.Helper()
 	service := httptest.NewServer(handler(config.Config{AuthDisabled: true}, quiet))
