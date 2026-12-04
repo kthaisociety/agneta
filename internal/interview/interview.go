@@ -48,3 +48,15 @@ func Validate(doc []byte) error {
 func parseJSON(raw []byte) (any, error) {
 	return jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 }
+
+type Report struct {
+	Name string	`json:"name"`
+	Role string	`json:"role"`
+	Date string	`json:"date"`
+	Segments []Segment `json:"segments"`
+}
+
+type Segment struct {
+	Question string `json:"question"`
+	Answer string `json:"answer"`
+}
