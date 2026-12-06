@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "check_access arguments",
+  "description": "check_access takes no arguments.",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}

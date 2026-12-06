@@ -23,5 +23,7 @@ Words as this project uses them.
   not decided yet.
 - **Author**: who submitted a report, taken from their sign-in. Stored for traceability, never shown to
   agents or the Board. This conflicts with the Counsel naming who said each Account; still open.
+- **Grant**: one Advisor's sign-in, behind every token Claude holds for them: who they are at
+  identity-service. Deleting it ends all their tokens at once (revocation).
 - **MCP server**: this repo's backend. Its `submit_report` tool validates a report; later it also stores its
   records in Postgres and serves the Counsel's tools.
