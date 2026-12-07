@@ -17,10 +17,26 @@ make run
 ```
 
 `docker compose up -d` starts a local Postgres and `go tool goose up` creates its tables (the settings come
-from `.env`). The server connects at startup but doesn't store reports yet; the tables are described in
-docs/adr/0002.
+from `.env`). The server doesn't create them itself yet, so run `go tool goose up` again after pulling a new
+migration. The tables are described in docs/adr/0002.
 
-The MCP server serves `GET /health`, which answers `ok`, and the MCP endpoint at `/mcp`. There is no sign-in and no storage connected yet: a valid report is answered with `{"accepted": true, "stored": false, "record_count": N}`, and an invalid one with a tool error listing every bad field. Use synthetic interviews only.
+The MCP server serves `GET /health`, which answers `ok`, and the MCP endpoint at `/mcp`. There is no sign-in yet. A valid report is stored in Postgres and answered with `{"accepted": true, "stored": true, "record_count": N}`. An invalid one gets a tool error listing every bad field, and nothing is stored. Use synthetic interviews only.
+
+### Database tests
+
+The tests in `internal/db` write to a real Postgres, kept apart from your dev data. They are skipped unless
+`TEST_DATABASE_URL` is set. Create and migrate the test database once:
+
+```
+docker compose exec postgres createdb -U agneta agneta_test
+GOOSE_DBSTRING='postgres://agneta:agneta@localhost:5437/agneta_test?sslmode=disable' go tool goose up
+```
+
+Then run the tests against it. `-count=1` stops Go from reusing a cached result, which can't see that the database changed:
+
+```
+TEST_DATABASE_URL='postgres://agneta:agneta@localhost:5437/agneta_test?sslmode=disable' go test -count=1 ./...
+```
 
 ### Connect Claude
 

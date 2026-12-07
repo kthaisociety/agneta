@@ -10,10 +10,12 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
 	"github.com/kthaisociety/agneta/internal/config"
 	"github.com/kthaisociety/agneta/internal/db"
+	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 	"github.com/kthaisociety/agneta/internal/server"
 )
@@ -52,10 +54,16 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		return err
 	}
 	defer pool.Close()
-	return server.Serve(ctx, listener, handler(logger), logger)
+	return server.Serve(ctx, listener, handler(logger, saveTo(pool)), logger)
 }
 
 // handler wires every route the service answers.
-func handler(logger *slog.Logger) http.Handler {
-	return server.Routes(mcpserver.Handler(logger))
+func handler(logger *slog.Logger, save mcpserver.SaveFunc) http.Handler {
+	return server.Routes(mcpserver.Handler(logger, save))
+}
+
+func saveTo(pool *pgxpool.Pool) mcpserver.SaveFunc {
+	return func(ctx context.Context, report interview.Report) (int64, error) {
+		return db.SaveReport(ctx, pool, report)
+	}
 }

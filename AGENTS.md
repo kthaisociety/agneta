@@ -6,7 +6,9 @@ server, which validates it and stores its records in Postgres. Nothing reads the
 
 ## Commands
 
-- Test: `make test` (vet and race-detected tests, as the PR check runs them)
+- Test: `make test` (vet and race-detected tests, as the PR check runs them). The `internal/db` tests are
+  skipped unless `TEST_DATABASE_URL` points at a migrated test database (README). Run them with
+  `go test -count=1`, since a cached pass can't see that the database changed.
 - Run: `cp .env.example .env`, `docker compose up -d`, then `make run`. Every setting comes from the
   environment (PCR 0005). The service stops at startup if Postgres at `DATABASE_URL` doesn't answer.
 - Image: `docker build -t agneta .`
@@ -21,8 +23,8 @@ server, which validates it and stores its records in Postgres. Nothing reads the
 - **Report**: one JSON file per interview: the interviewee's name, role and the date once at the top, then a
   list of question–answer segments. The schema lives in the `interview` package (issue #1).
 - **MCP server**: this repo. `/mcp` serves `submit_report`, which validates the report against the schema
-  (ADR 0001). Sign-in and Postgres storage are not built yet: a valid report is acknowledged with
-  `stored: false`, and there is no author.
+  (ADR 0001), then stores it and its records in Postgres in one transaction and answers `stored: true`.
+  Sign-in is not built yet, so there is no author.
 - Not in the MVP: the Mattermost bot, retrieval, transcription and private Sources.
 
 ## Rules
