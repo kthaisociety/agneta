@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 	"github.com/kthaisociety/agneta/internal/server"
+	"github.com/kthaisociety/agneta/internal/signin"
 )
 
 func main() {
@@ -38,11 +40,20 @@ func run(ctx context.Context, getenv func(string) string, stderr io.Writer) int 
 }
 
 // start reads the settings, binds the port, connects to Postgres and serves until ctx is cancelled.
-// Each step can stop startup, in that order: settings, port, database.
+// Each step can stop startup, in that order: settings, sign-in mode, port, database.
 func start(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
 	cfg, err := config.Load(getenv)
 	if err != nil {
 		return err
+	}
+	// The warnings go on every line rather than one extra line, so a failed start still logs exactly one line.
+	switch {
+	case cfg.AuthDisabled:
+		logger = logger.With("sign_in", "DISABLED, local work only")
+	case cfg.IdentityFake:
+		logger = logger.With("identity", "FAKE, local work and demos only")
+	default:
+		return errors.New("IDENTITY_FAKE must be true: the identity-service client isn't built yet (IT-125)")
 	}
 	listener, err := server.Listen(cfg)
 	if err != nil {
@@ -54,14 +65,28 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		return err
 	}
 	defer pool.Close()
-	return server.Serve(ctx, listener, handler(logger, saveTo(pool)), logger)
+	return server.Serve(ctx, listener, handler(cfg, logger, saveTo(pool)), logger)
 }
 
-// handler wires every route the service answers.
-func handler(logger *slog.Logger, save mcpserver.SaveFunc) http.Handler {
-	return server.Routes(mcpserver.Handler(logger, save))
+// handler wires every route the service answers, saving reports with save. With sign-in on, /mcp needs a
+// token and the sign-in routes are added; every other path falls through to server.Routes.
+func handler(cfg config.Config, logger *slog.Logger, save mcpserver.SaveFunc) http.Handler {
+	if cfg.AuthDisabled {
+		return server.Routes(mcpserver.Handler(logger, nil, save))
+	}
+	// The fake is the only Identity until the real identity-service client exists; start refuses to run
+	// with sign-in on and IDENTITY_FAKE off.
+	fake := signin.Fake{}
+	sv := signin.New(cfg.PublicURL, fake, cfg.AllowedEmailDomain)
+	mcp := mcpserver.Handler(logger, sv.Author, save)
+	mux := http.NewServeMux()
+	fake.Register(mux)
+	sv.Register(mux)
+	mux.Handle("/", server.Routes(sv.Protect(mcp)))
+	return mux
 }
 
+// saveTo returns a SaveFunc that stores reports in pool.
 func saveTo(pool *pgxpool.Pool) mcpserver.SaveFunc {
 	return func(ctx context.Context, report interview.Report) (int64, error) {
 		return db.SaveReport(ctx, pool, report)

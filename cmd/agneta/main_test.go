@@ -23,6 +23,8 @@ func startupFails(t *testing.T, port, databaseURL string) (int, string) {
 			return port
 		case "DATABASE_URL":
 			return databaseURL
+		case "AUTH_DISABLED":
+			return "true" // these tests are about startup, not sign-in
 		}
 		return ""
 	}

@@ -23,8 +23,10 @@ server, which validates it and stores its records in Postgres. Nothing reads the
 - **Report**: one JSON file per interview: the interviewee's name, role and the date once at the top, then a
   list of question–answer segments. The schema lives in the `interview` package (issue #1).
 - **MCP server**: this repo. `/mcp` serves `submit_report`, which validates the report against the schema
-  (ADR 0001), then stores it and its records in Postgres in one transaction and answers `stored: true`.
-  Sign-in is not built yet, so there is no author.
+  (ADR 0001), and `check_access`, which the skill calls first. Claude signs in through agneta (ADR 0003),
+  for now with a fake identity-service (`IDENTITY_FAKE=true`); `submit_report` finds the author through the
+  sign-in. A valid report and its records are stored in Postgres in one transaction and acknowledged with
+  `stored: true`. The author is not stored yet: the `reports` table has no column for it.
 - Not in the MVP: the Mattermost bot, retrieval, transcription and private Sources.
 
 ## Rules

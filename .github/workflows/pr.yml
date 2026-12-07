@@ -55,6 +55,7 @@ jobs:
           # Host network: localhost in the container is the runner, where the service publishes Postgres.
           docker run -d --name agneta --network host \
             -e DATABASE_URL='postgres://agneta:agneta@localhost:5432/agneta?sslmode=disable' \
+            -e AUTH_DISABLED=true \
             agneta:ci
           body=$(curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8000/health) || { docker logs agneta; exit 1; }
           if [ "$body" != "ok" ]; then

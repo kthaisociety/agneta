@@ -7,21 +7,28 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kthaisociety/agneta/internal/config"
 	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 )
 
-// connect serves the service's handler and opens an MCP session to it, as a connector would.
+// quiet is a logger that discards everything.
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+// connect serves the service's handler with sign-in off and opens an MCP session to it, as a connector would.
+// Sign-in is off here; signin_flow_test.go covers the sign-in. save stands in for Postgres.
 func connect(t *testing.T, save mcpserver.SaveFunc) *mcp.ClientSession {
 	t.Helper()
-	service := httptest.NewServer(handler(slog.New(slog.NewTextHandler(io.Discard, nil)), save))
+	service := httptest.NewServer(handler(config.Config{AuthDisabled: true}, quiet, save))
 	t.Cleanup(service.Close)
 	client := mcp.NewClient(&mcp.Implementation{Name: "flow-test", Version: "0"}, nil)
 	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: service.URL + "/mcp"}, nil)
@@ -51,11 +58,31 @@ func TestFlowListsSubmitReportWithTheEmbeddedSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	if len(tools.Tools) != 1 || tools.Tools[0].Name != "submit_report" {
-		t.Fatalf("tools = %v, want only submit_report", tools.Tools)
+	names := make([]string, len(tools.Tools))
+	for i, tool := range tools.Tools {
+		names[i] = tool.Name
 	}
-	if got, want := canonical(t, tools.Tools[0].InputSchema), canonical(t, json.RawMessage(interview.Schema())); !bytes.Equal(got, want) {
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"check_access", "submit_report"}) {
+		t.Fatalf("tools = %v, want check_access and submit_report", names)
+	}
+	i := slices.IndexFunc(tools.Tools, func(tool *mcp.Tool) bool { return tool.Name == "submit_report" })
+	if got, want := canonical(t, tools.Tools[i].InputSchema), canonical(t, json.RawMessage(interview.Schema())); !bytes.Equal(got, want) {
 		t.Errorf("input schema differs from schema.json:\n got %s\nwant %s", got, want)
+	}
+}
+
+// TestFlowCheckAccessSaysAuthorized checks that check_access answers {"authorized": true}.
+func TestFlowCheckAccessSaysAuthorized(t *testing.T) {
+	result, err := connect(t, saveNothing).CallTool(context.Background(), &mcp.CallToolParams{Name: "check_access"})
+	if err != nil {
+		t.Fatalf("call check_access: %v", err)
+	}
+	if result.IsError || len(result.Content) != 1 {
+		t.Fatalf("result = %+v, want one non-error content item", result)
+	}
+	if got := result.Content[0].(*mcp.TextContent).Text; got != `{"authorized":true}` {
+		t.Errorf("text = %s, want {\"authorized\":true}", got)
 	}
 }
 
@@ -127,4 +154,39 @@ func saveNothing(context.Context, interview.Report) (int64, error) {
 // saveFails stands in for a Postgres that is down. Stores nothing and returns an error
 func saveFails(context.Context, interview.Report) (int64, error) {
 	return 0, errors.New("connection refused to db.internal:5432")
+}
+
+// TestFlowMCPNeedsSignIn checks that with sign-in on, /mcp without a token is refused with the pointer
+// Claude follows to sign in, and that the discovery document is public.
+func TestFlowMCPNeedsSignIn(t *testing.T) {
+	service := httptest.NewServer(handler(config.Config{PublicURL: "https://agneta.example.com", IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet, saveNothing))
+	t.Cleanup(service.Close)
+
+	resp, err := http.Post(service.URL+"/mcp", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("POST /mcp status = %d, want 401", resp.StatusCode)
+	}
+	if !strings.Contains(resp.Header.Get("WWW-Authenticate"), "resource_metadata=") {
+		t.Errorf("WWW-Authenticate = %q, want a resource_metadata pointer", resp.Header.Get("WWW-Authenticate"))
+	}
+
+	for path, want := range map[string]int{
+		"/.well-known/oauth-protected-resource/mcp": http.StatusOK,
+		"/.well-known/oauth-authorization-server":   http.StatusOK,
+		"/health":  http.StatusOK,
+		"/unknown": http.StatusNotFound,
+	} {
+		resp, err := http.Get(service.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("GET %s status = %d, want %d", path, resp.StatusCode, want)
+		}
+	}
 }

@@ -50,13 +50,13 @@ func parseJSON(raw []byte) (any, error) {
 }
 
 type Report struct {
-	Name string	`json:"name"`
-	Role string	`json:"role"`
-	Date string	`json:"date"`
+	Name     string    `json:"name"`
+	Role     string    `json:"role"`
+	Date     string    `json:"date"`
 	Segments []Segment `json:"segments"`
 }
 
 type Segment struct {
 	Question string `json:"question"`
-	Answer string `json:"answer"`
+	Answer   string `json:"answer"`
 }
