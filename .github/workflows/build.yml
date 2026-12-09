@@ -1,3 +1,5 @@
+# Every push to main: build and push ghcr.io/kthaisociety/agneta:sha-<7>, then deploy it to staging through
+# kthaisociety/deployments and wait until it runs there. Tests run on the PR (pr.yml), before the merge.
 name: build
 
 on:
@@ -12,3 +14,13 @@ jobs:
     permissions:
       contents: read
       packages: write
+
+  deploy-staging:
+    needs: build
+    uses: kthaisociety/workflows/.github/workflows/request-deploy.yml@v0.2.0
+    with:
+      environment: staging
+      tag: ${{ needs.build.outputs.tag }}
+    secrets:
+      dispatch-app-client-id: ${{ secrets.DISPATCH_APP_CLIENT_ID }}
+      dispatch-app-private-key: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
