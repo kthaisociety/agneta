@@ -12,13 +12,17 @@ Run it locally. The server needs Postgres: it stops at startup if `DATABASE_URL`
 ```
 cp .env.example .env
 docker compose up -d
-go tool goose up
 make run
 ```
 
-`docker compose up -d` starts a local Postgres and `go tool goose up` creates its tables (the settings come
-from `.env`). The server connects at startup but doesn't store reports yet; the tables are described in
-docs/adr/0002.
+`docker compose up -d` starts a local Postgres. At startup the server applies the migrations in
+`internal/db/migrations/` that the database doesn't have yet, so a new database gets its tables, and stops if
+one fails (docs/pcr/0008). It doesn't store reports yet; the tables are described in docs/adr/0002. For
+`go tool goose status`, `down` or `create`, the goose settings come from `.env`.
+
+To run the database tests too, point `TEST_DATABASE_URL` at the local Postgres:
+`TEST_DATABASE_URL=postgres://agneta:agneta@localhost:5437/agneta?sslmode=disable make test`. Each test makes
+and drops its own database.
 
 The MCP server serves `GET /health`, which answers `ok`, and the MCP endpoint at `/mcp` with two tools, `check_access` and `submit_report`. No storage is connected yet: a valid report is answered with `{"accepted": true, "stored": false, "record_count": N}`, and an invalid one with a tool error listing every bad field. Use synthetic interviews only.
 

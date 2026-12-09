@@ -8,6 +8,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kthaisociety/agneta/internal/db/dbtest"
 )
 
 // startupFails runs the service with PORT and databaseURL and returns its exit code and stderr, failing if it
@@ -97,4 +101,22 @@ func TestUnreachableDatabaseStopsStartup(t *testing.T) {
 	if strings.Contains(stderr, "not-a-real-password") {
 		t.Errorf("stderr shows the database password:\n%s", stderr)
 	}
+}
+
+// TestFailedMigrationStopsStartup checks that a migration Postgres refuses stops startup with one line, instead
+// of serving against a schema that isn't there. A reports table that already exists makes the first one fail.
+func TestFailedMigrationStopsStartup(t *testing.T) {
+	databaseURL := dbtest.EmptyDatabase(t)
+	conn, err := pgx.Connect(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	_, err = conn.Exec(context.Background(), "CREATE TABLE reports (id integer)")
+	conn.Close(context.Background())
+	if err != nil {
+		t.Fatalf("create a clashing reports table: %v", err)
+	}
+
+	code, stderr := startupFails(t, unusedPort(t), databaseURL)
+	assertOneLineFailure(t, code, stderr, "cannot migrate the database")
 }
