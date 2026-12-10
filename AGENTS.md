@@ -6,15 +6,16 @@ server, which validates it and stores its records in Postgres. Nothing reads the
 
 ## Commands
 
-- Test: `make test` (vet and race-detected tests, as the PR check runs them). The `internal/db` tests are
-  skipped unless `TEST_DATABASE_URL` points at a migrated test database (README). Run them with
-  `go test -count=1`, since a cached pass can't see that the database changed.
+- Test: `make test` (vet and race-detected tests, as the PR check runs them). The database tests run only with
+  `TEST_DATABASE_URL` set, such as the local Postgres's URL; each gets its own new database there.
 - Run: `cp .env.example .env`, `docker compose up -d`, then `make run`. Every setting comes from the
-  environment (PCR 0005). The service stops at startup if Postgres at `DATABASE_URL` doesn't answer.
+  environment (PCR 0005). The service stops at startup if Postgres at `DATABASE_URL` doesn't answer or a
+  migration fails.
 - Image: `docker build -t agneta .`
-- Database: `docker compose up -d` starts local Postgres; `go tool goose up` applies the migrations in
-  `internal/db/migrations/` (PCR 0006). `docker compose down` stops it and keeps
-  the data; `docker compose down -v` also deletes the data, for a fresh start.
+- Database: `docker compose up -d` starts local Postgres. The service applies the migrations in
+  `internal/db/migrations/` at startup (PCR 0006, 0008); `go tool goose` is for `status`, `down` and new
+  migrations. `docker compose down` stops it and keeps the data; `docker compose down -v` also deletes the data,
+  for a fresh start.
 
 ## MVP
 

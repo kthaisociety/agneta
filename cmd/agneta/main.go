@@ -39,8 +39,9 @@ func run(ctx context.Context, getenv func(string) string, stderr io.Writer) int 
 	return 0
 }
 
-// start reads the settings, binds the port, connects to Postgres and serves until ctx is cancelled.
-// Each step can stop startup, in that order: settings, sign-in mode, port, database.
+// start reads the settings, binds the port, connects to Postgres, applies the migrations it doesn't have yet
+// and serves until ctx is cancelled. Each step can stop startup, in that order: settings, sign-in mode, port,
+// database, migrations.
 func start(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
 	cfg, err := config.Load(getenv)
 	if err != nil {
@@ -65,6 +66,10 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		return err
 	}
 	defer pool.Close()
+	if err := db.Migrate(ctx, pool, logger); err != nil {
+		listener.Close()
+		return err
+	}
 	return server.Serve(ctx, listener, handler(cfg, logger, saveTo(pool)), logger)
 }
 

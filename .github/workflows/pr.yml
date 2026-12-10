@@ -16,7 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # The image won't start without a reachable Postgres, so the smoke check gets one, like compose.yml's.
+    # The image won't start without a reachable Postgres, so the smoke check gets one, like compose.yml's. The
+    # database tests use it too, each in its own new database, so the smoke check's database starts empty.
+    env:
+      TEST_DATABASE_URL: postgres://agneta:agneta@localhost:5432/agneta?sslmode=disable
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -39,27 +42,26 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
-      # The database tests need the tables; goose creates them until the app migrates on start.
-      - name: Create the tables in the test database
-        run: go tool goose up
-        env:
-          GOOSE_DRIVER: postgres
-          GOOSE_DBSTRING: postgres://agneta:agneta@localhost:5432/agneta?sslmode=disable
-          GOOSE_MIGRATION_DIR: internal/db/migrations
       - run: go test -race ./...
-        env:
-          TEST_DATABASE_URL: postgres://agneta:agneta@localhost:5432/agneta?sslmode=disable
       - run: docker build -t agneta:ci .
       - name: Smoke check the image
         run: |
           # Host network: localhost in the container is the runner, where the service publishes Postgres.
           docker run -d --name agneta --network host \
-            -e DATABASE_URL='postgres://agneta:agneta@localhost:5432/agneta?sslmode=disable' \
+            -e DATABASE_URL="$TEST_DATABASE_URL" \
             -e AUTH_DISABLED=true \
             agneta:ci
           body=$(curl --silent --show-error --fail --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8000/health) || { docker logs agneta; exit 1; }
           if [ "$body" != "ok" ]; then
             echo "GET /health answered '$body', want 'ok'"
+            docker logs agneta
+            exit 1
+          fi
+          # The database was empty: the image's own migrations must have created the tables before it served.
+          tables=$(psql "$TEST_DATABASE_URL" --no-align --tuples-only \
+            -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('reports', 'records')")
+          if [ "$tables" != 2 ]; then
+            echo "found $tables of the tables reports and records, want 2"
             docker logs agneta
             exit 1
           fi

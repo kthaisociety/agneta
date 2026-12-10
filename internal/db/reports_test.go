@@ -4,26 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/kthaisociety/agneta/internal/db/dbtest"
 	"github.com/kthaisociety/agneta/internal/interview"
 )
 
-// testPool connects to TEST_DATABASE_URL or skips the test when it isn't set
+// testPool opens a new, migrated database for the test, or skips the test when TEST_DATABASE_URL isn't set.
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
-	pool, err := Open(context.Background(), url)
+	pool, err := Open(context.Background(), dbtest.EmptyDatabase(t))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	if err := Migrate(context.Background(), pool, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
 	return pool
 }
 
