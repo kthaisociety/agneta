@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/signin"
 )
 
@@ -22,6 +23,9 @@ func ada(grantID string) (signin.Grant, bool) {
 	}
 	return signin.Grant{}, false
 }
+
+// saveNothing stands in for Postgres: it stores nothing and reports id 1.
+func saveNothing(context.Context, interview.Report) (int64, error) { return 1, nil }
 
 // call runs submit_report directly, with the example report, as the token check would hand it over:
 // grantID in TokenInfo ("" for no token info at all).
@@ -35,7 +39,7 @@ func call(t *testing.T, authors Authors, grantID string) *mcp.CallToolResult {
 	if grantID != "" {
 		req.Extra = &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{UserID: grantID}}
 	}
-	result, err := submitReport(slog.New(slog.NewTextHandler(io.Discard, nil)), authors)(context.Background(), req)
+	result, err := submitReport(slog.New(slog.NewTextHandler(io.Discard, nil)), authors, saveNothing)(context.Background(), req)
 	if err != nil {
 		t.Fatalf("submit_report: %v", err)
 	}

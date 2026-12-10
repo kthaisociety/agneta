@@ -3,7 +3,10 @@ package interview
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -205,4 +208,37 @@ func TestValidate_RejectsUnknownField(t *testing.T) {
 		firstSegment(doc)["topic"] = "budget"
 		assertRejected(t, doc, "/segments/0", "additionalProperties")
 	})
+}
+
+// TestReportMatchesTheSchema checks that Report and Segment have exactly the schema's properties, so a property
+// added to schema.json can't be dropped silently by json.Unmarshal.
+func TestReportMatchesTheSchema(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct {
+			Items struct {
+				Properties map[string]any `json:"properties"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(Schema(), &schema); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	if got, want := jsonNames(Report{}), slices.Sorted(maps.Keys(schema.Properties)); !slices.Equal(got, want) {
+		t.Errorf("Report fields = %v, schema properties = %v", got, want)
+	}
+	segment := schema.Properties["segments"].Items.Properties
+	if got, want := jsonNames(Segment{}), slices.Sorted(maps.Keys(segment)); !slices.Equal(got, want) {
+		t.Errorf("Segment fields = %v, schema segment properties = %v", got, want)
+	}
+}
+
+// jsonNames returns the sorted JSON names of a struct's fields.
+func jsonNames(v any) []string {
+	typ := reflect.TypeOf(v)
+	names := make([]string, typ.NumField())
+	for i := range names {
+		names[i] = strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
+	}
+	slices.Sort(names)
+	return names
 }

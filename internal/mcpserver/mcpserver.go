@@ -5,11 +5,13 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kthaisociety/agneta/internal/db"
 	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/signin"
 )
@@ -22,8 +24,7 @@ const SubmitReport = "submit_report"
 
 const submitDescription = "Submit one interview report to agneta, only after the Advisor has approved every " +
 	"question and answer. The arguments are the report itself. If the result lists problems, fix only what it " +
-	"names, never invent content, and call it again. agneta doesn't store reports yet: a valid report comes " +
-	"back with stored: false."
+	"names, never invent content, and call it again. A stored report comes back with stored: true."
 
 // CheckAccess is the tool the interview skill calls first, so a broken sign-in shows up before any question.
 const CheckAccess = "check_access"
@@ -47,16 +48,19 @@ type receipt struct {
 	RecordCount int  `json:"record_count"`
 }
 
+// SaveFunc stores a valid report and returns its id; db.SaveReport is one.
+type SaveFunc func(ctx context.Context, report interview.Report) (int64, error)
+
 // Handler returns the stateless MCP endpoint with the submit_report and check_access tools. authors finds who
-// is submitting; pass nil when sign-in is off.
-func Handler(logger *slog.Logger, authors Authors) http.Handler {
+// is submitting; pass nil when sign-in is off. save stores each valid report.
+func Handler(logger *slog.Logger, authors Authors, save SaveFunc) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "agneta", Version: "0.1.0"}, nil)
 	// The low-level AddTool publishes schema.json unchanged and leaves validation to interview.Validate.
 	server.AddTool(&mcp.Tool{
 		Name:        SubmitReport,
 		Description: submitDescription,
 		InputSchema: json.RawMessage(interview.Schema()),
-	}, submitReport(logger, authors))
+	}, submitReport(logger, authors, save))
 	// Reaching this handler means the request passed the token check in front of /mcp, if sign-in is on.
 	server.AddTool(&mcp.Tool{
 		Name:        CheckAccess,
@@ -71,10 +75,10 @@ func Handler(logger *slog.Logger, authors Authors) http.Handler {
 	)
 }
 
-// submitReport validates the arguments and acknowledges a valid report; problems come back as tool errors.
+// submitReport validates the arguments and stores a valid report with save; problems come back as tool errors.
 // With sign-in on, it also finds the author through the grant, and refuses if the grant has ended.
-func submitReport(logger *slog.Logger, authors Authors) mcp.ToolHandler {
-	return func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func submitReport(logger *slog.Logger, authors Authors, save SaveFunc) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		// With sign-in on, the token check put the caller's grant ID in TokenInfo. Each pointer on the way can
 		// be nil (sign-in off, or no token), and && stops at the first nil, so nothing is read through one.
 		if authors != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
@@ -83,7 +87,7 @@ func submitReport(logger *slog.Logger, authors Authors) mcp.ToolHandler {
 				return failed("Your sign-in has ended. Ask the Advisor to reconnect the Agneta connector in " +
 					"Claude's settings, then call submit_report again with the same report."), nil
 			}
-			// The author is stored with the report once reports are stored (IT-120). Never return or log it.
+			// The author is stored with the report once the reports table has a column for it. Never return or log it.
 			_ = author
 		}
 
@@ -91,14 +95,22 @@ func submitReport(logger *slog.Logger, authors Authors) mcp.ToolHandler {
 		if err := interview.Validate(doc); err != nil {
 			return failed("The report is invalid. Fix every problem below and call submit_report again.\n" + err.Error()), nil
 		}
-		var report struct {
-			Segments []json.RawMessage `json:"segments"`
-		}
+		var report interview.Report
 		if err := json.Unmarshal(doc, &report); err != nil {
 			return nil, err
 		}
-		logger.Info("report accepted", "records", len(report.Segments))
-		body, err := json.Marshal(receipt{Accepted: true, Stored: false, RecordCount: len(report.Segments)})
+		id, err := save(ctx, report)
+		if errors.Is(err, db.ErrBadText) {
+			logger.Error("cannot store report", "err", err)
+			return failed("agneta can't store this report as written: a name, question or answer has characters it " +
+				"can't store, such as a NUL byte or a special space. Fix the text and call submit_report again."), nil
+		}
+		if err != nil {
+			logger.Error("cannot store report", "err", err)
+			return failed("agneta could not store the report. Nothing was saved; call submit_report again later."), nil
+		}
+		logger.Info("report stored", "id", id, "records", len(report.Segments))
+		body, err := json.Marshal(receipt{Accepted: true, Stored: true, RecordCount: len(report.Segments)})
 		if err != nil {
 			return nil, err
 		}

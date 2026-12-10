@@ -11,10 +11,12 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
 	"github.com/kthaisociety/agneta/internal/config"
 	"github.com/kthaisociety/agneta/internal/db"
+	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 	"github.com/kthaisociety/agneta/internal/server"
 	"github.com/kthaisociety/agneta/internal/signin"
@@ -68,23 +70,30 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		listener.Close()
 		return err
 	}
-	return server.Serve(ctx, listener, handler(cfg, logger), logger)
+	return server.Serve(ctx, listener, handler(cfg, logger, saveTo(pool)), logger)
 }
 
-// handler wires every route the service answers. With sign-in on, /mcp needs a token and the sign-in
-// routes are added; every other path falls through to server.Routes.
-func handler(cfg config.Config, logger *slog.Logger) http.Handler {
+// handler wires every route the service answers, saving reports with save. With sign-in on, /mcp needs a
+// token and the sign-in routes are added; every other path falls through to server.Routes.
+func handler(cfg config.Config, logger *slog.Logger, save mcpserver.SaveFunc) http.Handler {
 	if cfg.AuthDisabled {
-		return server.Routes(mcpserver.Handler(logger, nil))
+		return server.Routes(mcpserver.Handler(logger, nil, save))
 	}
 	// The fake is the only Identity until the real identity-service client exists; start refuses to run
 	// with sign-in on and IDENTITY_FAKE off.
 	fake := signin.Fake{}
 	sv := signin.New(cfg.PublicURL, fake, cfg.AllowedEmailDomain)
-	mcp := mcpserver.Handler(logger, sv.Author)
+	mcp := mcpserver.Handler(logger, sv.Author, save)
 	mux := http.NewServeMux()
 	fake.Register(mux)
 	sv.Register(mux)
 	mux.Handle("/", server.Routes(sv.Protect(mcp)))
 	return mux
+}
+
+// saveTo returns a SaveFunc that stores reports in pool.
+func saveTo(pool *pgxpool.Pool) mcpserver.SaveFunc {
+	return func(ctx context.Context, report interview.Report) (int64, error) {
+		return db.SaveReport(ctx, pool, report)
+	}
 }

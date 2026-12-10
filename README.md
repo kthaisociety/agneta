@@ -17,14 +17,14 @@ make run
 
 `docker compose up -d` starts a local Postgres. At startup the server applies the migrations in
 `internal/db/migrations/` that the database doesn't have yet, so a new database gets its tables, and stops if
-one fails (docs/pcr/0008). It doesn't store reports yet; the tables are described in docs/adr/0002. For
+one fails (docs/pcr/0008). The tables are described in docs/adr/0002. For
 `go tool goose status`, `down` or `create`, the goose settings come from `.env`.
 
 To run the database tests too, point `TEST_DATABASE_URL` at the local Postgres:
 `TEST_DATABASE_URL=postgres://agneta:agneta@localhost:5437/agneta?sslmode=disable make test`. Each test makes
 and drops its own database.
 
-The MCP server serves `GET /health`, which answers `ok`, and the MCP endpoint at `/mcp` with two tools, `check_access` and `submit_report`. No storage is connected yet: a valid report is answered with `{"accepted": true, "stored": false, "record_count": N}`, and an invalid one with a tool error listing every bad field. Use synthetic interviews only.
+The MCP server serves `GET /health`, which answers `ok`, and the MCP endpoint at `/mcp` with two tools, `check_access` and `submit_report`. A valid report is stored in Postgres and answered with `{"accepted": true, "stored": true, "record_count": N}`. An invalid one gets a tool error listing every bad field, and nothing is stored. Use synthetic interviews only.
 
 Claude signs in through agneta (docs/adr/0003). Until identity-service is ready, a fake sign-in page inside agneta stands in for it: set `AUTH_DISABLED=false`, `IDENTITY_FAKE=true`, `AUTH_ALLOWED_EMAIL_DOMAIN=example.com` and `PUBLIC_URL` to where Claude reaches agneta. The page offers `ada@example.com` (signs in), `bo@example.org` (outside the domain: refused) and `cy@example.com` (revoked at the next hourly refresh). `AUTH_DISABLED=true` turns sign-in off; never use either setting outside local work.
 
