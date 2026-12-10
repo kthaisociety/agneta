@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 
@@ -79,5 +80,33 @@ func TestSaveReportStoresTheReportAndItsRecords(t *testing.T) {
 		if stored[i] != report.Segments[i] {
 			t.Errorf("record %d = %+v, want %+v", i, stored[i], report.Segments[i])
 		}
+	}
+}
+
+// TestSaveReportMarksTextPostgresCantStore checks that text the schema allows but Postgres refuses is marked
+// ErrBadText, so the agent is told to fix the text instead of retrying.
+func TestSaveReportMarksTextPostgresCantStore(t *testing.T) {
+	pool := testPool(t)
+	cases := map[string]func(r *interview.Report){
+		"em space name":            func(r *interview.Report) { r.Name = "\u2003" },
+		"vertical tab name":        func(r *interview.Report) { r.Name = "\v" },
+		"ideographic space answer": func(r *interview.Report) { r.Segments[0].Answer = "\u3000" },
+		"NUL in name":              func(r *interview.Report) { r.Name = "Ada\x00" },
+		"NUL in question":          func(r *interview.Report) { r.Segments[0].Question = "q\x00" },
+	}
+	for name, breakIt := range cases {
+		t.Run(name, func(t *testing.T) {
+			report := interview.Report{
+				Name:     "Ada Example",
+				Role:     "Board member",
+				Date:     "2026-01-01",
+				Segments: []interview.Segment{{Question: "q", Answer: "a"}},
+			}
+			breakIt(&report)
+			_, err := SaveReport(context.Background(), pool, report)
+			if !errors.Is(err, ErrBadText) {
+				t.Errorf("err = %v, want ErrBadText", err)
+			}
+		})
 	}
 }

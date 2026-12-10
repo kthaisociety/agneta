@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kthaisociety/agneta/internal/config"
+	"github.com/kthaisociety/agneta/internal/db"
 	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/mcpserver"
 )
@@ -151,9 +153,33 @@ func saveNothing(context.Context, interview.Report) (int64, error) {
 	return 1, nil
 }
 
+// saveBadText stands in for Postgres refusing the report's text.
+func saveBadText(context.Context, interview.Report) (int64, error) {
+	return 0, fmt.Errorf("insert report: %w", db.ErrBadText)
+}
+
 // saveFails stands in for a Postgres that is down. Stores nothing and returns an error
 func saveFails(context.Context, interview.Report) (int64, error) {
 	return 0, errors.New("connection refused to db.internal:5432")
+}
+
+// TestFlowAsksToFixTextPostgresCantStore checks that text Postgres refuses is a tool error asking for the text
+// to be fixed, not for a later retry that would fail the same way.
+func TestFlowAsksToFixTextPostgresCantStore(t *testing.T) {
+	doc, err := os.ReadFile("../../internal/interview/example.json")
+	if err != nil {
+		t.Fatalf("read example: %v", err)
+	}
+	text, isError := submit(t, connect(t, saveBadText), doc)
+	if !isError {
+		t.Fatalf("refused text answered as success: %s", text)
+	}
+	if !strings.Contains(text, "Fix the text") {
+		t.Errorf("error %q does not ask for the text to be fixed", text)
+	}
+	if strings.Contains(text, "again later") {
+		t.Errorf("error %q tells the agent to retry unchanged", text)
+	}
 }
 
 // TestFlowMCPNeedsSignIn checks that with sign-in on, /mcp without a token is refused with the pointer

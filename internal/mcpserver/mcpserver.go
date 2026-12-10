@@ -5,11 +5,13 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/kthaisociety/agneta/internal/db"
 	"github.com/kthaisociety/agneta/internal/interview"
 	"github.com/kthaisociety/agneta/internal/signin"
 )
@@ -98,6 +100,11 @@ func submitReport(logger *slog.Logger, authors Authors, save SaveFunc) mcp.ToolH
 			return nil, err
 		}
 		id, err := save(ctx, report)
+		if errors.Is(err, db.ErrBadText) {
+			logger.Error("cannot store report", "err", err)
+			return failed("agneta can't store this report as written: a name, question or answer has characters it " +
+				"can't store, such as a NUL byte or a special space. Fix the text and call submit_report again."), nil
+		}
 		if err != nil {
 			logger.Error("cannot store report", "err", err)
 			return failed("agneta could not store the report. Nothing was saved; call submit_report again later."), nil
