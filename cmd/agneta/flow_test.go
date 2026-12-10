@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -214,5 +215,29 @@ func TestFlowMCPNeedsSignIn(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Errorf("GET %s status = %d, want %d", path, resp.StatusCode, want)
 		}
+	}
+}
+
+// TestFlowSavesTheSubmittedReport checks that save receives the report as submitted, not an empty or partial one.
+func TestFlowSavesTheSubmittedReport(t *testing.T) {
+	doc, err := os.ReadFile("../../internal/interview/example.json")
+	if err != nil {
+		t.Fatalf("read example: %v", err)
+	}
+	saved := make(chan interview.Report, 1)
+	save := func(_ context.Context, r interview.Report) (int64, error) {
+		saved <- r
+		return 1, nil
+	}
+	if text, isError := submit(t, connect(t, save), doc); isError {
+		t.Fatalf("submit failed: %s", text)
+	}
+
+	var want interview.Report
+	if err := json.Unmarshal(doc, &want); err != nil {
+		t.Fatalf("decode example: %v", err)
+	}
+	if got := <-saved; !reflect.DeepEqual(got, want) {
+		t.Errorf("save got %+v, want %+v", got, want)
 	}
 }
