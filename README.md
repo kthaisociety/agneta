@@ -26,7 +26,7 @@ and drops its own database.
 
 The MCP server serves `GET /health`, which answers `ok`, and the MCP endpoint at `/mcp` with two tools, `check_access` and `submit_report`. A valid report is stored in Postgres and answered with `{"accepted": true, "stored": true, "record_count": N}`. An invalid one gets a tool error listing every bad field, and nothing is stored. Use synthetic interviews only.
 
-Claude signs in through agneta (docs/adr/0003). Until identity-service is ready, a fake sign-in page inside agneta stands in for it: set `AUTH_DISABLED=false`, `IDENTITY_FAKE=true`, `AUTH_ALLOWED_EMAIL_DOMAIN=example.com` and `PUBLIC_URL` to where Claude reaches agneta. The page offers `ada@example.com` (signs in), `bo@example.org` (outside the domain: refused) and `cy@example.com` (revoked at the next hourly refresh). `AUTH_DISABLED=true` turns sign-in off; never use either setting outside local work.
+Claude signs in through agneta (docs/adr/0003). Until identity-service is ready, a fake sign-in page inside agneta stands in for it: set `AUTH_DISABLED=false`, `IDENTITY_FAKE=true`, `AUTH_ALLOWED_EMAIL_DOMAIN=example.com` and `PUBLIC_URL` to where Claude reaches agneta. The page offers `ada@example.com` (signs in), `bo@example.org` (outside the domain: refused) and `cy@example.com` (revoked at the next hourly refresh). Staging runs with the fake, so anyone with its URL can sign in as one of these people: only synthetic interviews belong there. Never use the fake in production. `AUTH_DISABLED=true` turns sign-in off; never use it outside local work.
 
 ### Connect Claude
 

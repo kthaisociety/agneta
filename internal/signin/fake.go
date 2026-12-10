@@ -10,7 +10,8 @@ import (
 )
 
 // Fake stands in for identity-service (IT-125) until the real one is ready: a page where you pick a
-// synthetic person instead of signing in with Google. Local work and demos only (IDENTITY_FAKE=true).
+// synthetic person instead of signing in with Google. Local work, demos and staging, never production
+// (IDENTITY_FAKE=true). Anyone who reaches the page can sign in, so only synthetic data belongs behind it.
 //
 // It keeps no state: the codes and refresh tokens it hands out just name the person picked.
 type Fake struct{}
