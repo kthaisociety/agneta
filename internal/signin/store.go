@@ -3,12 +3,13 @@
 package signin
 
 import (
-	"crypto/rand"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // How long agneta's tokens stay valid. Claude refreshes the access token about once an hour.
@@ -60,212 +61,93 @@ type pending struct {
 	expires     time.Time
 }
 
-// Store holds grants and agneta's tokens. Tokens are kept only as hashes (hashToken), never as given out.
-// Each HTTP request runs in its own goroutine, and they all share one Store.
-// In memory, a restart disconnects every Advisor; move to Postgres together with report storage.
-type Store struct {
-	mu      sync.Mutex
-	grants  map[string]Grant   // grant ID → grant
-	access  map[string]token   // hashToken(access token) → token
-	refresh map[string]token   // hashToken(refresh token) → token
-	codes   map[string]code    // hashToken(authorization code) → code
-	pending map[string]pending // hashToken(state sent to identity-service) → pending
-}
+// Store holds grants and agneta's tokens in Postgres, in the tables the sign-in migrations create
+// (docs/adr/0004). Tokens, codes and states are kept only as hashes (hashToken), never as given out.
+// Every request shares one Store, and so can every replica of agneta: a restart loses nothing.
+//
+// Every method takes the request's context and returns an error only when Postgres fails: it can't be reached,
+// a query fails, or ctx ends. That error never means "unknown" or "refused", which is ok == false with a nil
+// error, so callers answer it with a server error and never sign anyone out over it (docs/adr/0004). A method
+// that returns an error has changed nothing: a token or code it was asked to spend is still there. The one
+// exception is IssueTokens' errNoGrant, which means refused, not failed; callers tell it apart with errors.Is.
+type Store struct{}
 
-// NewStore returns an empty store, ready to use.
-func NewStore() *Store {
-	return &Store{
-		grants:  make(map[string]Grant),
-		access:  make(map[string]token),
-		refresh: make(map[string]token),
-		codes:   make(map[string]code),
-		pending: make(map[string]pending),
-	}
+// NewStore returns a store that keeps its data in pool's database. It doesn't touch the database: the tables
+// come from the migrations applied at startup (PCR 0008), and the first failure shows on the first call.
+func NewStore(pool *pgxpool.Pool) *Store {
+	panic("not implemented")
 }
 
 // AddGrant stores g under a new random ID and returns that ID.
-func (s *Store) AddGrant(g Grant) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	grantID := rand.Text()
-	s.grants[grantID] = g
-	return grantID
+func (s *Store) AddGrant(ctx context.Context, g Grant) (grantID string, err error) {
+	panic("not implemented")
 }
 
 // IssueTokens gives out a new access and refresh token for the grant, valid from now.
-// It returns errNoGrant if the grant doesn't exist.
-func (s *Store) IssueTokens(grantID string, now time.Time) (access, refresh string, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, ok := s.grants[grantID]; !ok {
-		return "", "", errNoGrant
-	}
-
-	access = rand.Text()
-	refresh = rand.Text()
-
-	s.access[hashToken(access)] = token{grantID: grantID, expires: now.Add(accessLifetime)}
-	s.refresh[hashToken(refresh)] = token{grantID: grantID, expires: now.Add(refreshLifetime)}
-	return access, refresh, nil
+// It returns errNoGrant, and gives out nothing, if the grant doesn't exist or has been deleted.
+func (s *Store) IssueTokens(ctx context.Context, grantID string, now time.Time) (access, refresh string, err error) {
+	panic("not implemented")
 }
 
-// LookupAccess returns the grant ID behind an access token, if the token is known, not expired at now,
-// and its grant still exists.
-func (s *Store) LookupAccess(access string, now time.Time) (grantID string, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	accessToken, found := s.access[hashToken(access)]
-	if !found {
-		return "", false
-	}
-	if now.After(accessToken.expires) {
-		return "", false
-	}
-	if _, found := s.grants[accessToken.grantID]; !found {
-		return "", false
-	}
-
-	return accessToken.grantID, true
+// LookupAccess returns the grant ID behind an access token, with ok true, if the token is known, not expired at
+// now, and its grant still exists.
+func (s *Store) LookupAccess(ctx context.Context, access string, now time.Time) (grantID string, ok bool, err error) {
+	panic("not implemented")
 }
 
-// TakeRefresh returns the grant ID behind a refresh token, under the same conditions as LookupAccess, and removes the token.
-func (s *Store) TakeRefresh(refresh string, now time.Time) (grantID string, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	key := hashToken(refresh)
-	refreshToken, found := s.refresh[key]
-	if !found {
-		return "", false
-	}
-	// Remove it before any other check: a refresh token is spent once it's presented, valid or not.
-	delete(s.refresh, key)
-
-	if now.After(refreshToken.expires) {
-		return "", false
-	}
-	if _, found := s.grants[refreshToken.grantID]; !found {
-		return "", false
-	}
-	return refreshToken.grantID, true
+// TakeRefresh returns the grant ID behind a refresh token, under the same conditions as LookupAccess, and
+// removes the token. A token is spent once presented, valid or not, so two calls with the same token never both
+// get ok, even from two requests or two replicas at once.
+func (s *Store) TakeRefresh(ctx context.Context, refresh string, now time.Time) (grantID string, ok bool, err error) {
+	panic("not implemented")
 }
 
 // PeekRefresh returns the grant behind a refresh token, under the same conditions as TakeRefresh, without
 // spending the token. The refresh asks identity-service first and spends the token only if that works, so an
 // identity-service hiccup doesn't cost the Advisor their connection.
-func (s *Store) PeekRefresh(refresh string, now time.Time) (grantID string, g Grant, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	refreshToken, found := s.refresh[hashToken(refresh)]
-	if !found || now.After(refreshToken.expires) {
-		return "", Grant{}, false
-	}
-	g, found = s.grants[refreshToken.grantID]
-	if !found {
-		return "", Grant{}, false
-	}
-	return refreshToken.grantID, g, true
+func (s *Store) PeekRefresh(ctx context.Context, refresh string, now time.Time) (grantID string, g Grant, ok bool, err error) {
+	panic("not implemented")
 }
 
 // SetIdentityRefresh replaces the grant's identity-service refresh token with the new one identity-service
-// gave on refresh. It does nothing if the grant is gone.
-func (s *Store) SetIdentityRefresh(grantID, token string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if g, found := s.grants[grantID]; found {
-		g.RefreshToken = token
-		s.grants[grantID] = g
-	}
+// gave on refresh. It does nothing, and returns nil, if the grant is gone.
+func (s *Store) SetIdentityRefresh(ctx context.Context, grantID, token string) error {
+	panic("not implemented")
 }
 
-// Grant returns the grant with this ID, if it still exists.
-func (s *Store) Grant(grantID string) (Grant, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	grant, ok := s.grants[grantID]
-	if !ok {
-		return Grant{}, false
-	}
-
-	return grant, true
+// Grant returns the grant with this ID, with ok true, if it still exists.
+func (s *Store) Grant(ctx context.Context, grantID string) (g Grant, ok bool, err error) {
+	panic("not implemented")
 }
 
-// DeleteGrant removes a grant. Its tokens stop working because the lookups check that the grant exists.
-func (s *Store) DeleteGrant(grantID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.grants, grantID)
+// DeleteGrant ends a grant: every access token, refresh token and code issued for it stops working at once.
+// Deleting a grant that is already gone does nothing and returns nil.
+func (s *Store) DeleteGrant(ctx context.Context, grantID string) error {
+	panic("not implemented")
 }
 
 // AddCode gives out a new one-time authorization code for the grant, valid for codeLifetime from now,
 // and remembers the PKCE challenge and redirect URI that came with Claude's request.
-func (s *Store) AddCode(grantID, challenge, redirectURI string, now time.Time) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	raw := rand.Text()
-	s.codes[hashToken(raw)] = code{
-		grantID:     grantID,
-		challenge:   challenge,
-		redirectURI: redirectURI,
-		expires:     now.Add(codeLifetime),
-	}
-
-	return raw
+func (s *Store) AddCode(ctx context.Context, grantID, challenge, redirectURI string, now time.Time) (raw string, err error) {
+	panic("not implemented")
 }
 
-// TakeCode returns what a code points to, if the code is known, not expired at now, and its grant still
-// exists, and removes the code: an authorization code works only once.
-func (s *Store) TakeCode(raw string, now time.Time) (c code, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	key := hashToken(raw)
-	c, found := s.codes[key] // on its own line, so c is still there after the if
-	if !found {
-		return code{}, false
-	}
-	delete(s.codes, key) // spent once presented, valid or not
-
-	if now.After(c.expires) {
-		return code{}, false
-	}
-	if _, found := s.grants[c.grantID]; !found {
-		return code{}, false
-	}
-	return c, true
+// TakeCode returns what a code points to, with ok true, if the code is known, not expired at now, and its grant
+// still exists, and removes the code: an authorization code works only once, valid or not.
+func (s *Store) TakeCode(ctx context.Context, raw string, now time.Time) (c code, ok bool, err error) {
+	panic("not implemented")
 }
 
-// AddPending remembers Claude's request until the Advisor is back from identity-service, and returns the
-// random state to send there.
-func (s *Store) AddPending(p pending, now time.Time) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	state := rand.Text()
-	p.expires = now.Add(pendingLifetime)
-	s.pending[hashToken(state)] = p
-	return state
+// AddPending remembers Claude's request until the Advisor is back from identity-service, valid for
+// pendingLifetime from now, and returns the random state to send there. p.expires is ignored.
+func (s *Store) AddPending(ctx context.Context, p pending, now time.Time) (state string, err error) {
+	panic("not implemented")
 }
 
-// TakePending returns the request behind a state, if it's known and not expired at now, and removes it:
-// each sign-in finishes once.
-func (s *Store) TakePending(state string, now time.Time) (pending, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := hashToken(state)
-	p, found := s.pending[key]
-	if !found {
-		return pending{}, false
-	}
-	delete(s.pending, key)
-	if now.After(p.expires) {
-		return pending{}, false
-	}
-	return p, true
+// TakePending returns the request behind a state, with ok true, if it's known and not expired at now, and
+// removes it: each sign-in finishes once.
+func (s *Store) TakePending(ctx context.Context, state string, now time.Time) (p pending, ok bool, err error) {
+	panic("not implemented")
 }
 
 // hashToken returns the SHA-256 of a raw token as hex: the key it's stored under.

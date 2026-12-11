@@ -39,11 +39,14 @@ func (sv *Service) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := sv.store.AddPending(pending{
+	state, err := sv.store.AddPending(r.Context(), pending{
 		claudeState: q.Get("state"),
 		challenge:   q.Get("code_challenge"),
 		redirectURI: q.Get("redirect_uri"),
 	}, time.Now())
+	if err != nil {
+		panic("not implemented: Postgres failed")
+	}
 	http.Redirect(w, r, sv.identity.SignInURL(state), http.StatusFound)
 }
 
@@ -52,7 +55,10 @@ func (sv *Service) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 // grant, and sends the browser back to Claude with a one-time code.
 func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, ok := sv.store.TakePending(q.Get("state"), time.Now())
+	p, ok, err := sv.store.TakePending(r.Context(), q.Get("state"), time.Now())
+	if err != nil {
+		panic("not implemented: Postgres failed")
+	}
 	if !ok {
 		http.Error(w, "This sign-in has expired or was already used. Close this window and connect again from Claude.",
 			http.StatusBadRequest)
@@ -72,8 +78,14 @@ func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Save the user and write the ticket
-	grantID := sv.store.AddGrant(g)
-	code := sv.store.AddCode(grantID, p.challenge, p.redirectURI, time.Now())
+	grantID, err := sv.store.AddGrant(r.Context(), g)
+	if err != nil {
+		panic("not implemented: Postgres failed")
+	}
+	code, err := sv.store.AddCode(r.Context(), grantID, p.challenge, p.redirectURI, time.Now())
+	if err != nil {
+		panic("not implemented: Postgres failed")
+	}
 
 	back := url.Values{"code": {code}}
 	if p.claudeState != "" {

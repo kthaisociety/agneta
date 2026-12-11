@@ -29,7 +29,7 @@ func serve(t *testing.T) string {
 	var h http.Handler
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(srv.Close)
-	h = handler(config.Config{PublicURL: srv.URL, IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet, saveNothing)
+	h = handler(config.Config{PublicURL: srv.URL, IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet, nil, saveNothing)
 	return srv.URL
 }
 

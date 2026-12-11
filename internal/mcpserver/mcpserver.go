@@ -17,7 +17,10 @@ import (
 )
 
 // Authors finds the person behind a grant ID; signin.Service.Author is one. It is nil when sign-in is off.
-type Authors func(grantID string) (signin.Grant, bool)
+// ok false with a nil error means the grant has ended. An error means the lookup failed, such as Postgres being
+// down: submit_report then answers with a tool error saying to try again later, stores nothing, and never says
+// the sign-in has ended.
+type Authors func(ctx context.Context, grantID string) (author signin.Grant, ok bool, err error)
 
 // SubmitReport is the tool the interview skill calls with an approved report.
 const SubmitReport = "submit_report"
@@ -82,7 +85,10 @@ func submitReport(logger *slog.Logger, authors Authors, save SaveFunc) mcp.ToolH
 		// With sign-in on, the token check put the caller's grant ID in TokenInfo. Each pointer on the way can
 		// be nil (sign-in off, or no token), and && stops at the first nil, so nothing is read through one.
 		if authors != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
-			author, ok := authors(req.Extra.TokenInfo.UserID)
+			author, ok, err := authors(ctx, req.Extra.TokenInfo.UserID)
+			if err != nil {
+				panic("not implemented: Postgres failed")
+			}
 			if !ok {
 				return failed("Your sign-in has ended. Ask the Advisor to reconnect the Agneta connector in " +
 					"Claude's settings, then call submit_report again with the same report."), nil

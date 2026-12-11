@@ -10,7 +10,9 @@ import (
 )
 
 // Fake stands in for identity-service (IT-125) until the real one is ready: a page where you pick a
-// synthetic person instead of signing in with Google. Local work and demos only (IDENTITY_FAKE=true).
+// synthetic person instead of signing in with Google. Local work, demos and staging, never production
+// (IDENTITY_FAKE=true, docs/adr/0004). Anyone who reaches the page can sign in, so only synthetic data belongs
+// behind it.
 //
 // It keeps no state: the codes and refresh tokens it hands out just name the person picked.
 type Fake struct{}
@@ -23,8 +25,12 @@ type fakePerson struct {
 	Key, Email, Note string
 }
 
-// fakePeople covers the three cases IT-125 needs to demo: a normal sign-in, an email outside the allowed
-// domain (with AUTH_ALLOWED_EMAIL_DOMAIN=example.com), and a person whose access is revoked at refresh.
+// fakePeople covers the three cases IT-125 needs to demo, with the default AUTH_ALLOWED_EMAIL_DOMAIN=kthais.com:
+//   - ada, test.ada@kthais.com: signs in normally
+//   - bo, test.bo@kthais.example: outside the allowed domain, refused with the reconnect page
+//   - cy, test.cy@kthais.com: signs in, then is revoked at the next refresh
+//
+// Synthetic people are test.-prefixed kthais.com addresses, plus kthais.example for the refused one (ADR 0004).
 var fakePeople = []fakePerson{
 	{"ada", "ada@example.com", "signs in normally"},
 	{"bo", "bo@example.org", "outside the allowed domain: gets the reconnect page"},
