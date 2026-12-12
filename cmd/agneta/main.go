@@ -52,7 +52,7 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 	case cfg.AuthDisabled:
 		logger = logger.With("sign_in", "DISABLED, local work only")
 	case cfg.IdentityFake:
-		logger = logger.With("identity", "FAKE, local work and demos only")
+		logger = logger.With("identity", "FAKE, local work, demos and staging only")
 	default:
 		return errors.New("IDENTITY_FAKE must be true: the identity-service client isn't built yet (IT-125)")
 	}

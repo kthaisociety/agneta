@@ -29,8 +29,8 @@ type Config struct {
 	IdentityClientID     string
 	IdentityClientSecret string
 
-	// IdentityFake swaps identity-service for a fake sign-in page inside agneta, for local work and demos
-	// (IT-125). When true, the Identity* settings above are not read.
+	// IdentityFake swaps identity-service for a fake sign-in page inside agneta, for local work, demos and
+	// staging, never production (IT-125). When true, the Identity* settings above are not read.
 	IdentityFake bool
 	// AllowedEmailDomain is the only email domain that may sign in, e.g. "kthais.com".
 	AllowedEmailDomain string
