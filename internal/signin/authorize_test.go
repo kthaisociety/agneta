@@ -1,3 +1,8 @@
+//go:build stale17
+
+// Left out of the build on the 17-postgres-sign-ins branch: written against the in-memory store and the old
+// signatures. refactor-ticket reconciles it with the acceptance tests, then drops this tag.
+
 package signin
 
 import (

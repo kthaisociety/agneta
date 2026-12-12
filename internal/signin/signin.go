@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
@@ -20,9 +21,14 @@ type Service struct {
 }
 
 // New returns the sign-in service for agneta running at publicURL, e.g. https://agneta-staging.kthais.com.
-// identity is who checks who the Advisor is; only emails in allowedDomain may sign in.
-func New(publicURL string, identity Identity, allowedDomain string) *Service {
-	return &Service{publicURL: publicURL, store: NewStore(), identity: identity, allowedDomain: allowedDomain}
+// It keeps every sign-in in pool's database (docs/adr/0004), so a new Service on the same database, after a
+// restart or on another replica, honours every token and code the old one gave out. identity is who checks who
+// the Advisor is; only emails in allowedDomain may sign in.
+//
+// Whenever Postgres fails, the request that needed it gets a server error (5xx) and nothing is spent: no token,
+// code or sign-in in progress is used up, and no grant ends. Postgres failing never signs anyone out.
+func New(publicURL string, pool *pgxpool.Pool, identity Identity, allowedDomain string) *Service {
+	panic("not implemented")
 }
 
 // Register adds the sign-in routes to mux.
@@ -72,9 +78,11 @@ func (sv *Service) Protect(next http.Handler) http.Handler {
 
 // verify is the auth.TokenVerifier the SDK calls with the bearer token of every /mcp request.
 // A valid token gives TokenInfo with UserID set to its grant ID; anything else is auth.ErrInvalidToken.
-func (sv *Service) verify(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+func (sv *Service) verify(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	// Ok → &auth.TokenInfo{UserID: grantID}, nil.
-	if grantID, ok := sv.store.LookupAccess(token, time.Now()); !ok {
+	if grantID, ok, err := sv.store.LookupAccess(ctx, token, time.Now()); err != nil {
+		panic("not implemented: Postgres failed")
+	} else if !ok {
 		return nil, auth.ErrInvalidToken
 	} else {
 		return &auth.TokenInfo{UserID: grantID}, nil
@@ -82,8 +90,9 @@ func (sv *Service) verify(_ context.Context, token string, _ *http.Request) (*au
 
 }
 
-// Author returns who is behind a grant: the person who signed in. Reports take their author from here, never
-// from the report itself. Never return it from a tool, an API or a prompt (AGENTS.md).
-func (sv *Service) Author(grantID string) (Grant, bool) {
-	return sv.store.Grant(grantID)
+// Author returns who is behind a grant, with ok true: the person who signed in. ok is false, with a nil error,
+// once the grant has ended. An error means Postgres failed, never that the grant has ended. Reports take their
+// author from here, never from the report itself. Never return it from a tool, an API or a prompt (AGENTS.md).
+func (sv *Service) Author(ctx context.Context, grantID string) (author Grant, ok bool, err error) {
+	panic("not implemented")
 }

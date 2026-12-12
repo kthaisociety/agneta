@@ -31,7 +31,7 @@ var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 // Sign-in is off here; signin_flow_test.go covers the sign-in. save stands in for Postgres.
 func connect(t *testing.T, save mcpserver.SaveFunc) *mcp.ClientSession {
 	t.Helper()
-	service := httptest.NewServer(handler(config.Config{AuthDisabled: true}, quiet, save))
+	service := httptest.NewServer(handler(config.Config{AuthDisabled: true}, quiet, nil, save))
 	t.Cleanup(service.Close)
 	client := mcp.NewClient(&mcp.Implementation{Name: "flow-test", Version: "0"}, nil)
 	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: service.URL + "/mcp"}, nil)
@@ -186,7 +186,7 @@ func TestFlowAsksToFixTextPostgresCantStore(t *testing.T) {
 // TestFlowMCPNeedsSignIn checks that with sign-in on, /mcp without a token is refused with the pointer
 // Claude follows to sign in, and that the discovery document is public.
 func TestFlowMCPNeedsSignIn(t *testing.T) {
-	service := httptest.NewServer(handler(config.Config{PublicURL: "https://agneta.example.com", IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet, saveNothing))
+	service := httptest.NewServer(handler(config.Config{PublicURL: "https://agneta.example.com", IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet, nil, saveNothing))
 	t.Cleanup(service.Close)
 
 	resp, err := http.Post(service.URL+"/mcp", "application/json", strings.NewReader("{}"))

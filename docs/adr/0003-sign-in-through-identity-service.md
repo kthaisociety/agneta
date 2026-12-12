@@ -1,6 +1,6 @@
 # 0003. Sign in through identity-service, with agneta as Claude's authorization server
 
-Status: Accepted
+Status: Accepted; sign-in storage and the fake's allowed use superseded by 0004
 
 ## Context
 Before agneta is public, only kthais.com accounts may use `/mcp`, each report needs an author that agents and

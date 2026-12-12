@@ -52,7 +52,7 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 	case cfg.AuthDisabled:
 		logger = logger.With("sign_in", "DISABLED, local work only")
 	case cfg.IdentityFake:
-		logger = logger.With("identity", "FAKE, local work and demos only")
+		logger = logger.With("identity", "FAKE, local work, demos and staging only")
 	default:
 		return errors.New("IDENTITY_FAKE must be true: the identity-service client isn't built yet (IT-125)")
 	}
@@ -70,19 +70,21 @@ func start(ctx context.Context, getenv func(string) string, logger *slog.Logger)
 		listener.Close()
 		return err
 	}
-	return server.Serve(ctx, listener, handler(cfg, logger, saveTo(pool)), logger)
+	return server.Serve(ctx, listener, handler(cfg, logger, pool, saveTo(pool)), logger)
 }
 
 // handler wires every route the service answers, saving reports with save. With sign-in on, /mcp needs a
-// token and the sign-in routes are added; every other path falls through to server.Routes.
-func handler(cfg config.Config, logger *slog.Logger, save mcpserver.SaveFunc) http.Handler {
+// token and the sign-in routes are added; every other path falls through to server.Routes. Sign-in keeps its
+// grants, tokens and codes in pool's database, so a new handler on the same database (a restart, or another
+// replica) honours everything an earlier one gave out. With sign-in off, pool is not used and may be nil.
+func handler(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, save mcpserver.SaveFunc) http.Handler {
 	if cfg.AuthDisabled {
 		return server.Routes(mcpserver.Handler(logger, nil, save))
 	}
 	// The fake is the only Identity until the real identity-service client exists; start refuses to run
 	// with sign-in on and IDENTITY_FAKE off.
 	fake := signin.Fake{}
-	sv := signin.New(cfg.PublicURL, fake, cfg.AllowedEmailDomain)
+	sv := signin.New(cfg.PublicURL, pool, fake, cfg.AllowedEmailDomain)
 	mcp := mcpserver.Handler(logger, sv.Author, save)
 	mux := http.NewServeMux()
 	fake.Register(mux)

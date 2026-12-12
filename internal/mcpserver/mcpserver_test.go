@@ -17,11 +17,11 @@ import (
 )
 
 // ada is the only grant the test authors know.
-func ada(grantID string) (signin.Grant, bool) {
+func ada(_ context.Context, grantID string) (signin.Grant, bool, error) {
 	if grantID == "grant-ada" {
-		return signin.Grant{Subject: "fake-ada", Email: "ada@example.com"}, true
+		return signin.Grant{Subject: "fake-ada", Email: "ada@example.com"}, true, nil
 	}
-	return signin.Grant{}, false
+	return signin.Grant{}, false, nil
 }
 
 // saveNothing stands in for Postgres: it stores nothing and reports id 1.
