@@ -20,10 +20,10 @@ func TestFakePageLinksEveryPersonToTheCallback(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, p := range fakePeople {
-		want := "/auth/callback?code=fake-code-" + p.Key + "&amp;state=s%261"
+	for _, key := range []string{"ada", "bo", "cy"} {
+		want := "/auth/callback?code=fake-code-" + key + "&amp;state=s%261"
 		if !strings.Contains(body, want) {
-			t.Errorf("page has no link %q for %s:\n%s", want, p.Email, body)
+			t.Errorf("page has no link %q for %s:\n%s", want, key, body)
 		}
 	}
 }

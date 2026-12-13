@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -27,19 +29,44 @@ func ada(_ context.Context, grantID string) (signin.Grant, bool, error) {
 // saveNothing stands in for Postgres: it stores nothing and reports id 1.
 func saveNothing(context.Context, interview.Report) (int64, error) { return 1, nil }
 
-// call runs submit_report directly, with the example report, as the token check would hand it over:
-// grantID in TokenInfo ("" for no token info at all).
+// bearer sends every request with Authorization: Bearer token, as Claude does once signed in.
+type bearer string
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(b))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// grantIsToken stands in for signin.Service's token check: every token is valid, and is the caller's grant ID.
+func grantIsToken(_ context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+	return &auth.TokenInfo{UserID: token}, nil
+}
+
+// call submits the example report over MCP to Handler with authors. With grantID set, the request is signed in
+// as that grant, behind a token check as in agneta; "" sends no token and has no token check, as with sign-in off.
 func call(t *testing.T, authors Authors, grantID string) *mcp.CallToolResult {
 	t.Helper()
+	ctx := context.Background()
 	example, err := os.ReadFile("../interview/example.json")
 	if err != nil {
 		t.Fatalf("read the example report: %v", err)
 	}
-	req := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: json.RawMessage(example)}}
+	h := Handler(slog.New(slog.NewTextHandler(io.Discard, nil)), authors, saveNothing)
+	client := http.DefaultClient
 	if grantID != "" {
-		req.Extra = &mcp.RequestExtra{TokenInfo: &auth.TokenInfo{UserID: grantID}}
+		h = auth.RequireBearerToken(grantIsToken, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
+		client = &http.Client{Transport: bearer(grantID)}
 	}
-	result, err := submitReport(slog.New(slog.NewTextHandler(io.Discard, nil)), authors, saveNothing)(context.Background(), req)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "mcpserver-test", Version: "0"}, nil).
+		Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL, HTTPClient: client}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { session.Close() })
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: SubmitReport, Arguments: json.RawMessage(example)})
 	if err != nil {
 		t.Fatalf("submit_report: %v", err)
 	}

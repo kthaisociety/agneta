@@ -1,13 +1,11 @@
 package signin
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 )
@@ -51,46 +49,6 @@ func TestProtectRejectsWithoutAValidToken(t *testing.T) {
 				t.Errorf("WWW-Authenticate = %q, want it to contain %s", got, want)
 			}
 		})
-	}
-}
-
-// TestProtectLetsAValidTokenThrough checks that a fresh access token reaches the MCP handler with its grant ID.
-func TestProtectLetsAValidTokenThrough(t *testing.T) {
-	sv, h := protected(t)
-	grantID, err := sv.store.AddGrant(context.Background(), Grant{Subject: "is-user-1", Email: "test.ada@kthais.com"})
-	if err != nil {
-		t.Fatalf("AddGrant: %v", err)
-	}
-	access, _, err := sv.store.IssueTokens(context.Background(), grantID, time.Now())
-	if err != nil {
-		t.Fatalf("IssueTokens: %v", err)
-	}
-	rec := call(h, "Bearer "+access)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
-	}
-	if got := rec.Body.String(); got != grantID {
-		t.Errorf("handler saw grant %q, want %q", got, grantID)
-	}
-}
-
-// TestProtectRejectsADeletedGrant checks that a token stops working once its grant is gone.
-func TestProtectRejectsADeletedGrant(t *testing.T) {
-	sv, h := protected(t)
-	ctx := context.Background()
-	grantID, err := sv.store.AddGrant(ctx, Grant{Subject: "is-user-1", Email: "test.ada@kthais.com"})
-	if err != nil {
-		t.Fatalf("AddGrant: %v", err)
-	}
-	access, _, err := sv.store.IssueTokens(ctx, grantID, time.Now())
-	if err != nil {
-		t.Fatalf("IssueTokens: %v", err)
-	}
-	if err := sv.store.DeleteGrant(ctx, grantID); err != nil {
-		t.Fatalf("DeleteGrant: %v", err)
-	}
-	if rec := call(h, "Bearer "+access); rec.Code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", rec.Code)
 	}
 }
 

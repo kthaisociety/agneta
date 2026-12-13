@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 )
 
 // claudeAuthorize returns the /oauth/authorize query Claude sends, with one parameter changed by edit.
@@ -77,7 +76,7 @@ func signIn(t *testing.T, sv *Service, key string) *httptest.ResponseRecorder {
 }
 
 // TestSignInSendsClaudeACode checks the whole browser part: Claude's callback gets a code and its own
-// state back, and the code leads to Ada's grant with Claude's challenge.
+// state back, and Claude's PKCE verifier trades the code for Ada's tokens.
 func TestSignInSendsClaudeACode(t *testing.T) {
 	sv := accService(t, accDatabase(t))
 	rec := signIn(t, sv, "ada")
@@ -91,16 +90,14 @@ func TestSignInSendsClaudeACode(t *testing.T) {
 	if back.Query().Get("state") != "claude-state" {
 		t.Errorf("state = %q, want Claude's own state back", back.Query().Get("state"))
 	}
-	ctx := context.Background()
-	c, ok, err := sv.store.TakeCode(ctx, back.Query().Get("code"), time.Now())
-	if err != nil || !ok {
-		t.Fatalf("the code Claude got isn't a valid code: %v, %v", ok, err)
+	status, body := postToken(t, sv, trade(back.Query().Get("code"), nil))
+	access, _ := body["access_token"].(string)
+	if status != http.StatusOK || access == "" {
+		t.Fatalf("trading the code with Claude's verifier: %d %v, want 200 with an access token", status, body)
 	}
-	if c.challenge != testChallenge || c.redirectURI != claudeRedirectURI {
-		t.Errorf("code = %+v, want Claude's challenge and redirect URI", c)
-	}
-	if g, ok, err := sv.store.Grant(ctx, c.grantID); err != nil || !ok || g.Email != "test.ada@kthais.com" {
-		t.Errorf("grant = %+v, %v, %v; want test.ada@kthais.com", g, ok, err)
+	g, ok, err := sv.Author(context.Background(), accGrantOf(t, sv, access))
+	if err != nil || !ok || g.Email != "test.ada@kthais.com" {
+		t.Errorf("Author = %+v, %v, %v; want test.ada@kthais.com", g, ok, err)
 	}
 }
 

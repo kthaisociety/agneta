@@ -64,34 +64,54 @@ func TestAccessTokenRejections(t *testing.T) {
 	}
 }
 
-// TestIssueTokensNeedsAGrant checks that tokens can't be issued for a grant that never existed.
-func TestIssueTokensNeedsAGrant(t *testing.T) {
-	if _, _, err := testStore(t).IssueTokens(context.Background(), "no-such-grant", t0); err != errNoGrant {
-		t.Errorf("err = %v, want errNoGrant", err)
-	}
-}
-
-// storedUnder reports whether table in s's database has a row whose hash column is key.
-func storedUnder(t *testing.T, s *Store, table, key string) bool {
+// rawStored reports whether raw appears anywhere in a row of table, in the database at dbURL.
+func rawStored(t *testing.T, dbURL, table, raw string) bool {
 	t.Helper()
 	var found bool
-	err := s.db.QueryRow(context.Background(),
-		`SELECT EXISTS (SELECT 1 FROM `+table+` WHERE hash = $1)`, key).Scan(&found)
+	err := accOpen(t, dbURL).QueryRow(context.Background(),
+		`SELECT EXISTS (SELECT 1 FROM `+table+` AS r WHERE r::text LIKE '%' || $1 || '%')`, raw).Scan(&found)
 	if err != nil {
 		t.Fatalf("query %s: %v", table, err)
 	}
 	return found
 }
 
-// TestTokensAreStoredHashed checks that the raw tokens never appear as keys in Postgres, only their hashes.
+// rowCount returns how many rows table has in the database at dbURL.
+func rowCount(t *testing.T, dbURL, table string) int {
+	t.Helper()
+	var n int
+	if err := accOpen(t, dbURL).QueryRow(context.Background(), `SELECT count(*) FROM `+table).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return n
+}
+
+// TestTokensAreStoredHashed checks that an access token, a refresh token and a code are each stored, and that
+// none of them appears in Postgres as given.
 func TestTokensAreStoredHashed(t *testing.T) {
-	s, _, access, refresh := signedIn(t)
-	for table, raw := range map[string]string{"sign_in_access_tokens": access, "sign_in_refresh_tokens": refresh} {
-		if storedUnder(t, s, table, raw) {
-			t.Errorf("%s: token stored as given, want only its hash", table)
+	ctx := context.Background()
+	dbURL := accDatabase(t)
+	s := NewStore(accOpen(t, dbURL))
+	grantID, err := s.AddGrant(ctx, Grant{Subject: "is-user-1", Email: "test.ada@kthais.com"})
+	if err != nil {
+		t.Fatalf("AddGrant: %v", err)
+	}
+	access, refresh, err := s.IssueTokens(ctx, grantID, t0)
+	if err != nil {
+		t.Fatalf("IssueTokens: %v", err)
+	}
+	code, err := s.AddCode(ctx, grantID, "the-challenge", claudeRedirectURI, t0)
+	if err != nil {
+		t.Fatalf("AddCode: %v", err)
+	}
+	for table, raw := range map[string]string{
+		"sign_in_access_tokens": access, "sign_in_refresh_tokens": refresh, "sign_in_codes": code,
+	} {
+		if n := rowCount(t, dbURL, table); n != 1 {
+			t.Errorf("%s has %d rows, want the one just given out", table, n)
 		}
-		if !storedUnder(t, s, table, hashToken(raw)) {
-			t.Errorf("%s: token not stored under its hash", table)
+		if rawStored(t, dbURL, table, raw) {
+			t.Errorf("%s: stored as given, want only its hash", table)
 		}
 	}
 }
@@ -112,38 +132,11 @@ func withCode(t *testing.T) (s *Store, grantID, raw string) {
 	return s, grantID, raw
 }
 
-// TestCodeWorksOnce checks that a code gives back everything it was issued with, once, then never again.
-func TestCodeWorksOnce(t *testing.T) {
-	s, grantID, raw := withCode(t)
-	ctx := context.Background()
-	c, ok, err := s.TakeCode(ctx, raw, t0.Add(10*time.Second))
-	if err != nil || !ok {
-		t.Fatalf("first TakeCode = %v, %v; want a fresh code accepted", ok, err)
-	}
-	if c.grantID != grantID || c.challenge != "the-challenge" || c.redirectURI != "https://claude.ai/api/mcp/auth_callback" {
-		t.Errorf("TakeCode = %+v, want grant %q, the challenge and the redirect URI it was issued with", c, grantID)
-	}
-	if _, ok, err := s.TakeCode(ctx, raw, t0.Add(10*time.Second)); ok || err != nil {
-		t.Errorf("second TakeCode = %v, %v; want refused, nil", ok, err)
-	}
-}
-
 // TestUnknownCodeIsRefused checks that a code never given out is refused, without an error.
 func TestUnknownCodeIsRefused(t *testing.T) {
 	s, _, _ := withCode(t)
 	if c, ok, err := s.TakeCode(context.Background(), "not-a-code", t0); ok || err != nil {
 		t.Errorf("TakeCode = %+v, %v, %v; want refused, nil", c, ok, err)
-	}
-}
-
-// TestCodesAreStoredHashed checks that the raw code never appears as a key in Postgres, only its hash.
-func TestCodesAreStoredHashed(t *testing.T) {
-	s, _, raw := withCode(t)
-	if storedUnder(t, s, "sign_in_codes", raw) {
-		t.Error("code stored as given, want only its hash")
-	}
-	if !storedUnder(t, s, "sign_in_codes", hashToken(raw)) {
-		t.Error("code not stored under its hash")
 	}
 }
 

@@ -1,14 +1,12 @@
 package signin
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 )
 
 // postToken sends POST /oauth/token with form, as Claude's server does, and decodes the JSON answer.
@@ -84,8 +82,8 @@ func TestCodeBecomesTokens(t *testing.T) {
 	if body["token_type"] != "Bearer" || body["expires_in"] != float64(3600) || body["refresh_token"] == "" {
 		t.Errorf("answer = %v, want a Bearer token for 3600 s and a refresh token", body)
 	}
-	if _, ok, err := sv.store.LookupAccess(context.Background(), body["access_token"].(string), time.Now()); !ok || err != nil {
-		t.Errorf("the access token doesn't work: %v, %v", ok, err)
+	if access, _ := body["access_token"].(string); accMCP(sv, access).Code != http.StatusOK {
+		t.Error("/mcp refuses the access token")
 	}
 	if status, body := postToken(t, sv, trade(code, nil)); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
 		t.Errorf("trading the same code again: %d %v, want 400 invalid_grant", status, body)
@@ -130,8 +128,8 @@ func TestRefreshGivesNewTokens(t *testing.T) {
 	if body["refresh_token"] == refresh {
 		t.Error("refresh gave back the same refresh token, want a new one")
 	}
-	if _, ok, err := sv.store.LookupAccess(context.Background(), body["access_token"].(string), time.Now()); !ok || err != nil {
-		t.Errorf("the new access token doesn't work: %v, %v", ok, err)
+	if access, _ := body["access_token"].(string); accMCP(sv, access).Code != http.StatusOK {
+		t.Error("/mcp refuses the new access token")
 	}
 	if status, body := postToken(t, sv, refreshWith(refresh)); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
 		t.Errorf("reusing the old refresh token: %d %v, want 400 invalid_grant", status, body)
