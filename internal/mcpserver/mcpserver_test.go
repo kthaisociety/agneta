@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,11 @@ func ada(_ context.Context, grantID string) (signin.Grant, bool, error) {
 // saveNothing stands in for Postgres: it stores nothing and reports id 1.
 func saveNothing(context.Context, interview.Report) (int64, error) { return 1, nil }
 
+// lookupFails stands in for an author lookup while Postgres is down.
+func lookupFails(context.Context, string) (signin.Grant, bool, error) {
+	return signin.Grant{}, false, errors.New("postgres is down")
+}
+
 // bearer sends every request with Authorization: Bearer token, as Claude does once signed in.
 type bearer string
 
@@ -43,16 +49,16 @@ func grantIsToken(_ context.Context, token string, _ *http.Request) (*auth.Token
 	return &auth.TokenInfo{UserID: token}, nil
 }
 
-// call submits the example report over MCP to Handler with authors. With grantID set, the request is signed in
+// call submits the example report over MCP to Handler with authors and save. With grantID set, the request is signed in
 // as that grant, behind a token check as in agneta; "" sends no token and has no token check, as with sign-in off.
-func call(t *testing.T, authors Authors, grantID string) *mcp.CallToolResult {
+func call(t *testing.T, authors Authors, save SaveFunc, grantID string) *mcp.CallToolResult {
 	t.Helper()
 	ctx := context.Background()
 	example, err := os.ReadFile("../interview/example.json")
 	if err != nil {
 		t.Fatalf("read the example report: %v", err)
 	}
-	h := Handler(slog.New(slog.NewTextHandler(io.Discard, nil)), authors, saveNothing)
+	h := Handler(slog.New(slog.NewTextHandler(io.Discard, nil)), authors, save)
 	client := http.DefaultClient
 	if grantID != "" {
 		h = auth.RequireBearerToken(grantIsToken, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})(h)
@@ -79,7 +85,7 @@ func text(r *mcp.CallToolResult) string { return r.Content[0].(*mcp.TextContent)
 // TestSubmitReportFindsTheAuthorButNeverReturnsIt checks a signed-in submission: accepted, and the author
 // appears nowhere in the result.
 func TestSubmitReportFindsTheAuthorButNeverReturnsIt(t *testing.T) {
-	r := call(t, ada, "grant-ada")
+	r := call(t, ada, saveNothing, "grant-ada")
 	if r.IsError {
 		t.Fatalf("result is an error: %s", text(r))
 	}
@@ -93,7 +99,7 @@ func TestSubmitReportFindsTheAuthorButNeverReturnsIt(t *testing.T) {
 // TestSubmitReportRefusesAnEndedGrant checks that a submission whose grant is gone is refused with a
 // message telling the Advisor to reconnect.
 func TestSubmitReportRefusesAnEndedGrant(t *testing.T) {
-	r := call(t, ada, "grant-revoked")
+	r := call(t, ada, saveNothing, "grant-revoked")
 	if !r.IsError || !strings.Contains(text(r), "reconnect") {
 		t.Errorf("result = %v %q, want an error asking to reconnect", r.IsError, text(r))
 	}
@@ -102,7 +108,38 @@ func TestSubmitReportRefusesAnEndedGrant(t *testing.T) {
 // TestSubmitReportWithSignInOff checks that with sign-in off (no authors, no token info) reports still go
 // through, as before.
 func TestSubmitReportWithSignInOff(t *testing.T) {
-	if r := call(t, nil, ""); r.IsError {
+	if r := call(t, nil, saveNothing, ""); r.IsError {
 		t.Errorf("result is an error: %s", text(r))
+	}
+}
+
+// TestSubmitReportWithAFailedAuthorLookupSaysTryAgainLater checks that a failed author lookup is a tool error
+// telling the agent to call again later.
+func TestSubmitReportWithAFailedAuthorLookupSaysTryAgainLater(t *testing.T) {
+	r := call(t, lookupFails, saveNothing, "grant-ada")
+	if !r.IsError || !strings.Contains(text(r), "again later") {
+		t.Errorf("result = %v %q, want a tool error saying to call again later", r.IsError, text(r))
+	}
+}
+
+// TestSubmitReportWithAFailedAuthorLookupKeepsTheSignIn checks that a failed author lookup never tells the
+// Advisor their sign-in has ended or to reconnect.
+func TestSubmitReportWithAFailedAuthorLookupKeepsTheSignIn(t *testing.T) {
+	r := call(t, lookupFails, saveNothing, "grant-ada")
+	for _, wrong := range []string{"reconnect", "has ended"} {
+		if strings.Contains(text(r), wrong) {
+			t.Errorf("result %q says %q: a failed lookup must not look like an ended sign-in", text(r), wrong)
+		}
+	}
+}
+
+// TestSubmitReportWithAFailedAuthorLookupStoresNothing checks that a report is not saved when its author can't
+// be found.
+func TestSubmitReportWithAFailedAuthorLookupStoresNothing(t *testing.T) {
+	saved := false
+	save := func(context.Context, interview.Report) (int64, error) { saved = true; return 1, nil }
+	call(t, lookupFails, save, "grant-ada")
+	if saved {
+		t.Error("the report was saved although its author lookup failed")
 	}
 }

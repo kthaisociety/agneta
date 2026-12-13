@@ -28,6 +28,19 @@ func TestFakePageLinksEveryPersonToTheCallback(t *testing.T) {
 	}
 }
 
+// TestFakeOffersTheTestPeople checks that the fake sign-in page offers the three AIS-style people.
+func TestFakeOffersTheTestPeople(t *testing.T) {
+	mux := http.NewServeMux()
+	Fake{}.Register(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, Fake{}.SignInURL("s"), nil))
+	for _, email := range []string{"test.ada@kthais.com", "test.bo@kthais.example", "test.cy@kthais.com"} {
+		if !strings.Contains(rec.Body.String(), email) {
+			t.Errorf("the fake sign-in page doesn't offer %s:\n%s", email, rec.Body.String())
+		}
+	}
+}
+
 // TestFakeFinishNamesThePerson checks that a fake code turns back into its person, and a made-up one doesn't.
 func TestFakeFinishNamesThePerson(t *testing.T) {
 	g, err := Fake{}.Finish(context.Background(), "fake-code-ada")
