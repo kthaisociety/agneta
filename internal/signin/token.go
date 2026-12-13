@@ -30,20 +30,18 @@ func (sv *Service) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// tradeCode turns a one-time code into tokens, if whoever sends it also proves they started the sign-in.
+// tradeCode turns a one-time code into tokens, if whoever sends it also proves they started the sign-in. A code
+// is spent once presented, even when the redirect_uri or the PKCE verifier then doesn't match (docs/adr/0005).
 func (sv *Service) tradeCode(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	var c code
 	var ok, matches bool
 	var access, refresh string
-	// Spending the code and issuing the tokens is one transaction: if Postgres fails part-way, the code is
-	// still there for Claude to try again.
 	err := sv.store.inTx(r.Context(), func(tx *Store) error {
 		var err error
 		if c, ok, err = tx.TakeCode(r.Context(), f.Get("code"), time.Now()); err != nil || !ok {
 			return err
 		}
-		// A code is spent once presented, so a mismatch commits the spend and gives out nothing.
 		matches = f.Get("redirect_uri") == c.redirectURI && verifyPKCE(f.Get("code_verifier"), c.challenge)
 		if !matches {
 			return nil
@@ -52,10 +50,7 @@ func (sv *Service) tradeCode(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	switch {
-	case errors.Is(err, errNoGrant): // the grant was deleted in the meantime
-		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has ended. Connect again.")
-	case err != nil:
-		storageError(w)
+	case answeredFailure(w, err):
 	case !ok:
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The code is unknown, expired or already used.")
 	case !matches:
@@ -66,7 +61,9 @@ func (sv *Service) tradeCode(w http.ResponseWriter, r *http.Request) {
 }
 
 // refresh gives a fresh pair of tokens, if identity-service still lets the person in. Revoked means the
-// grant ends; any other identity-service failure keeps the refresh token, so Claude can simply try again.
+// grant ends; any other identity-service failure keeps the refresh token, so Claude can simply try again. Of two
+// parallel refreshes with the same token, the first to spend it wins and the other is refused (docs/adr/0005,
+// docs/adr/0006).
 func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	old := r.PostForm.Get("refresh_token")
 	grantID, g, ok, err := sv.store.PeekRefresh(r.Context(), old, time.Now())
@@ -79,7 +76,6 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Asked outside any transaction: a network call must never hold a database connection or row.
 	newIdentityToken, err := sv.identity.Refresh(r.Context(), g.RefreshToken)
 	if errors.Is(err, ErrRevoked) {
 		if err := sv.store.DeleteGrant(r.Context(), grantID); err != nil {
@@ -94,8 +90,6 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Spend the old token, keep identity-service's new one and issue new tokens, all or nothing. If a parallel
-	// refresh already spent the old token, that one wins and this one stops.
 	var access, refresh string
 	err = sv.store.inTx(r.Context(), func(tx *Store) error {
 		var err error
@@ -109,10 +103,7 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	switch {
-	case errors.Is(err, errNoGrant): // the grant was deleted in the meantime
-		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has ended. Connect again.")
-	case err != nil:
-		storageError(w)
+	case answeredFailure(w, err):
 	case !ok:
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The refresh token was already used.")
 	default:
@@ -128,6 +119,21 @@ func writeTokens(w http.ResponseWriter, access, refresh string) {
 		"expires_in":    int(accessLifetime.Seconds()),
 		"refresh_token": refresh,
 	})
+}
+
+// answeredFailure answers a token request whose spend-and-issue transaction returned err, and reports whether it
+// did: invalid_grant when the grant ended meanwhile (errNoGrant), a server error when Postgres failed, and
+// nothing, returning false, when err is nil.
+func answeredFailure(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, errNoGrant):
+		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has ended. Connect again.")
+	case err != nil:
+		storageError(w)
+	default:
+		return false
+	}
+	return true
 }
 
 // storageError answers a token request when Postgres failed: a server error, never invalid_grant, so Claude

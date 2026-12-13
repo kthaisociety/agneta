@@ -116,11 +116,10 @@ func (s *Store) AddGrant(ctx context.Context, g Grant) (grantID string, err erro
 	return grantID, nil
 }
 
-// IssueTokens gives out a new access and refresh token for the grant, valid from now.
-// It returns errNoGrant, and gives out nothing, if the grant doesn't exist or has been deleted.
+// IssueTokens gives out a new access and refresh token for the grant, valid from now: both are stored, or
+// neither is. It returns errNoGrant, and gives out nothing, if the grant doesn't exist or has been deleted.
 func (s *Store) IssueTokens(ctx context.Context, grantID string, now time.Time) (access, refresh string, err error) {
 	access, refresh = rand.Text(), rand.Text()
-	// One statement, so both tokens are stored or neither is. The foreign keys refuse a missing grant.
 	_, err = s.db.Exec(ctx, `
 		WITH a AS (
 			INSERT INTO sign_in_access_tokens (hash, grant_id, expires_at) VALUES ($1, $3, $4)
@@ -141,17 +140,10 @@ func (s *Store) IssueTokens(ctx context.Context, grantID string, now time.Time) 
 // now, and its grant still exists.
 func (s *Store) LookupAccess(ctx context.Context, access string, now time.Time) (grantID string, ok bool, err error) {
 	var expires time.Time
-	// Deleting a grant deletes its tokens, so a token found has a grant.
 	err = s.db.QueryRow(ctx, `SELECT grant_id, expires_at FROM sign_in_access_tokens WHERE hash = $1`,
 		hashToken(access)).Scan(&grantID, &expires)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("look up access token: %w", err)
-	}
-	if now.After(expires) {
-		return "", false, nil
+	if ok, err = live(err, expires, now, "look up access token"); !ok {
+		return "", false, err
 	}
 	return grantID, true, nil
 }
@@ -161,17 +153,10 @@ func (s *Store) LookupAccess(ctx context.Context, access string, now time.Time) 
 // get ok, even from two requests or two replicas at once.
 func (s *Store) TakeRefresh(ctx context.Context, refresh string, now time.Time) (grantID string, ok bool, err error) {
 	var expires time.Time
-	// DELETE … RETURNING finds and spends the token in one step: only one caller gets the row back.
 	err = s.db.QueryRow(ctx, `DELETE FROM sign_in_refresh_tokens WHERE hash = $1 RETURNING grant_id, expires_at`,
 		hashToken(refresh)).Scan(&grantID, &expires)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("take refresh token: %w", err)
-	}
-	if now.After(expires) {
-		return "", false, nil
+	if ok, err = live(err, expires, now, "take refresh token"); !ok {
+		return "", false, err
 	}
 	return grantID, true, nil
 }
@@ -186,14 +171,8 @@ func (s *Store) PeekRefresh(ctx context.Context, refresh string, now time.Time) 
 		FROM sign_in_refresh_tokens t JOIN sign_in_grants g ON g.id = t.grant_id
 		WHERE t.hash = $1`,
 		hashToken(refresh)).Scan(&grantID, &expires, &g.Subject, &g.Email, &g.RefreshToken)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", Grant{}, false, nil
-	}
-	if err != nil {
-		return "", Grant{}, false, fmt.Errorf("peek refresh token: %w", err)
-	}
-	if now.After(expires) {
-		return "", Grant{}, false, nil
+	if ok, err = live(err, expires, now, "peek refresh token"); !ok {
+		return "", Grant{}, false, err
 	}
 	return grantID, g, true, nil
 }
@@ -211,11 +190,8 @@ func (s *Store) SetIdentityRefresh(ctx context.Context, grantID, token string) e
 func (s *Store) Grant(ctx context.Context, grantID string) (g Grant, ok bool, err error) {
 	err = s.db.QueryRow(ctx, `SELECT subject, email, refresh_token FROM sign_in_grants WHERE id = $1`, grantID).
 		Scan(&g.Subject, &g.Email, &g.RefreshToken)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Grant{}, false, nil
-	}
-	if err != nil {
-		return Grant{}, false, fmt.Errorf("find grant: %w", err)
+	if ok, err = found(err, "find grant"); !ok {
+		return Grant{}, false, err
 	}
 	return g, true, nil
 }
@@ -223,7 +199,6 @@ func (s *Store) Grant(ctx context.Context, grantID string) (g Grant, ok bool, er
 // DeleteGrant ends a grant: every access token, refresh token and code issued for it stops working at once.
 // Deleting a grant that is already gone does nothing and returns nil.
 func (s *Store) DeleteGrant(ctx context.Context, grantID string) error {
-	// ON DELETE CASCADE removes the grant's tokens and codes in the same statement.
 	if _, err := s.db.Exec(ctx, `DELETE FROM sign_in_grants WHERE id = $1`, grantID); err != nil {
 		return fmt.Errorf("delete grant: %w", err)
 	}
@@ -249,14 +224,8 @@ func (s *Store) TakeCode(ctx context.Context, raw string, now time.Time) (c code
 	err = s.db.QueryRow(ctx, `
 		DELETE FROM sign_in_codes WHERE hash = $1 RETURNING grant_id, challenge, redirect_uri, expires_at`,
 		hashToken(raw)).Scan(&c.grantID, &c.challenge, &c.redirectURI, &c.expires)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return code{}, false, nil
-	}
-	if err != nil {
-		return code{}, false, fmt.Errorf("take code: %w", err)
-	}
-	if now.After(c.expires) {
-		return code{}, false, nil
+	if ok, err = live(err, c.expires, now, "take code"); !ok {
+		return code{}, false, err
 	}
 	return c, true, nil
 }
@@ -280,14 +249,8 @@ func (s *Store) TakePending(ctx context.Context, state string, now time.Time) (p
 	err = s.db.QueryRow(ctx, `
 		DELETE FROM sign_in_pending WHERE hash = $1 RETURNING claude_state, challenge, redirect_uri, expires_at`,
 		hashToken(state)).Scan(&p.claudeState, &p.challenge, &p.redirectURI, &p.expires)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return pending{}, false, nil
-	}
-	if err != nil {
-		return pending{}, false, fmt.Errorf("take sign-in in progress: %w", err)
-	}
-	if now.After(p.expires) {
-		return pending{}, false, nil
+	if ok, err = live(err, p.expires, now, "take sign-in in progress"); !ok {
+		return pending{}, false, err
 	}
 	return p, true, nil
 }
@@ -297,16 +260,30 @@ func (s *Store) peekPending(ctx context.Context, state string, now time.Time) (p
 	err = s.db.QueryRow(ctx, `
 		SELECT claude_state, challenge, redirect_uri, expires_at FROM sign_in_pending WHERE hash = $1`,
 		hashToken(state)).Scan(&p.claudeState, &p.challenge, &p.redirectURI, &p.expires)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return pending{}, false, nil
-	}
-	if err != nil {
-		return pending{}, false, fmt.Errorf("peek sign-in in progress: %w", err)
-	}
-	if now.After(p.expires) {
-		return pending{}, false, nil
+	if ok, err = live(err, p.expires, now, "peek sign-in in progress"); !ok {
+		return pending{}, false, err
 	}
 	return p, true, nil
+}
+
+// found turns the error from scanning one row into ok and err: ok true when the row was there, ok false with a
+// nil error when there was none, and an error, prefixed with what, when Postgres failed.
+func found(scanErr error, what string) (ok bool, err error) {
+	if errors.Is(scanErr, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if scanErr != nil {
+		return false, fmt.Errorf("%s: %w", what, scanErr)
+	}
+	return true, nil
+}
+
+// live is found for a row that expires: ok is also false, with a nil error, once expires is before now.
+func live(scanErr error, expires, now time.Time, what string) (ok bool, err error) {
+	if ok, err = found(scanErr, what); !ok {
+		return false, err
+	}
+	return !now.After(expires), nil
 }
 
 // hashToken returns the SHA-256 of a raw token as hex: the key it's stored under.

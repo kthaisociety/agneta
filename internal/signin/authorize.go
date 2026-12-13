@@ -53,16 +53,18 @@ func (sv *Service) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 
 // serveCallback is where identity-service sends the browser back after sign-in.
 // It finds Claude's request again, asks identity-service who signed in, checks the email domain, saves the
-// grant, and sends the browser back to Claude with a one-time code.
+// grant, and sends the browser back to Claude with a one-time code. The sign-in in progress is spent in the same
+// transaction that saves the grant and the code (docs/adr/0005), and identity-service is asked outside any
+// transaction (docs/adr/0006).
 func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state := q.Get("state")
-	// Only peeked here: the sign-in is spent below, together with storing what it gave, so a Postgres failure
-	// part-way leaves it unspent and the Advisor can try the same sign-in again.
-	if _, ok, err := sv.store.peekPending(r.Context(), state, time.Now()); err != nil {
+	_, ok, err := sv.store.peekPending(r.Context(), state, time.Now())
+	if err != nil {
 		unavailable(w)
 		return
-	} else if !ok {
+	}
+	if !ok {
 		expired(w)
 		return
 	}
@@ -83,14 +85,12 @@ func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Spend the sign-in, save the person and write the ticket, all or nothing.
 	var p pending
 	var code string
-	var ok bool
 	err = sv.store.inTx(r.Context(), func(tx *Store) error {
 		var err error
 		if p, ok, err = tx.TakePending(r.Context(), state, time.Now()); err != nil || !ok {
-			return err // a parallel callback won the race: nothing else to do
+			return err
 		}
 		grantID, err := tx.AddGrant(r.Context(), g)
 		if err != nil {

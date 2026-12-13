@@ -32,8 +32,9 @@ func New(publicURL string, pool *pgxpool.Pool, identity Identity, allowedDomain 
 	return &Service{publicURL: publicURL, store: NewStore(pool), identity: identity, allowedDomain: allowedDomain}
 }
 
-// errUnavailable is what a request that needed Postgres gets when Postgres failed. It says nothing about the
-// failure itself, since the SDK sends a verifier's error text to the client.
+// errUnavailable is what verify returns when Postgres failed. Any error but auth.ErrInvalidToken makes the SDK
+// answer 500, never 401, so Claude keeps its token (docs/adr/0004). It says nothing about the failure itself,
+// since the SDK sends a verifier's error text to the client.
 var errUnavailable = errors.New("sign-in storage is unavailable; try again later")
 
 // unavailable answers a browser request that needed Postgres when Postgres failed: a server error, so nobody is
@@ -90,16 +91,14 @@ func (sv *Service) Protect(next http.Handler) http.Handler {
 // verify is the auth.TokenVerifier the SDK calls with the bearer token of every /mcp request.
 // A valid token gives TokenInfo with UserID set to its grant ID; anything else is auth.ErrInvalidToken.
 func (sv *Service) verify(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
-	// Ok → &auth.TokenInfo{UserID: grantID}, nil.
-	if grantID, ok, err := sv.store.LookupAccess(ctx, token, time.Now()); err != nil {
-		// Not ErrInvalidToken: the SDK answers any other error with 500, never 401, so Claude keeps the token.
+	grantID, ok, err := sv.store.LookupAccess(ctx, token, time.Now())
+	switch {
+	case err != nil:
 		return nil, errUnavailable
-	} else if !ok {
+	case !ok:
 		return nil, auth.ErrInvalidToken
-	} else {
-		return &auth.TokenInfo{UserID: grantID}, nil
 	}
-
+	return &auth.TokenInfo{UserID: grantID}, nil
 }
 
 // Author returns who is behind a grant, with ok true: the person who signed in. ok is false, with a nil error,
