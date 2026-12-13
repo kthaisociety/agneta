@@ -40,5 +40,6 @@ server, which validates it and stores its records in Postgres. Nothing reads the
 - Stored records are never updated or deleted. New information is a new record.
 - Never return the author from an API, MCP tool or prompt that agents or the Board can reach.
 - Interviews are personal data about named people. No real transcripts, reports or names in the repo,
-  tests, fixtures or logs: use synthetic interviews and `@example.com`.
+  tests, fixtures or logs: use synthetic interviews, and `@example.com` or `test.`-prefixed `kthais.com`
+  addresses (ADR 0004).
 - PR titles and commits are Conventional Commits (`feat:`, `fix:`, `docs:`, …): they drive releases.
