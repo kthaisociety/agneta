@@ -1,11 +1,7 @@
-//go:build stale17
-
-// Left out of the build on the 17-postgres-sign-ins branch: written against the in-memory store and the old
-// signatures. refactor-ticket reconciles it with the acceptance tests, then drops this tag.
-
 package signin
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,7 +49,7 @@ func TestAuthorizeRejectsAnythingButClaude(t *testing.T) {
 	}
 	for name, edit := range tests {
 		t.Run(name, func(t *testing.T) {
-			rec := get(New(testURL, Fake{}, "example.com"), claudeAuthorize(edit))
+			rec := get(New(testURL, nil, Fake{}, accDomain), claudeAuthorize(edit))
 			if rec.Code != http.StatusBadRequest {
 				t.Errorf("status = %d, want 400", rec.Code)
 			}
@@ -83,7 +79,7 @@ func signIn(t *testing.T, sv *Service, key string) *httptest.ResponseRecorder {
 // TestSignInSendsClaudeACode checks the whole browser part: Claude's callback gets a code and its own
 // state back, and the code leads to Ada's grant with Claude's challenge.
 func TestSignInSendsClaudeACode(t *testing.T) {
-	sv := New(testURL, Fake{}, "example.com")
+	sv := accService(t, accDatabase(t))
 	rec := signIn(t, sv, "ada")
 	if rec.Code != http.StatusFound {
 		t.Fatalf("callback: status = %d, want 302 (body %q)", rec.Code, rec.Body.String())
@@ -95,35 +91,36 @@ func TestSignInSendsClaudeACode(t *testing.T) {
 	if back.Query().Get("state") != "claude-state" {
 		t.Errorf("state = %q, want Claude's own state back", back.Query().Get("state"))
 	}
-	c, ok := sv.store.TakeCode(back.Query().Get("code"), time.Now())
-	if !ok {
-		t.Fatal("the code Claude got isn't a valid code")
+	ctx := context.Background()
+	c, ok, err := sv.store.TakeCode(ctx, back.Query().Get("code"), time.Now())
+	if err != nil || !ok {
+		t.Fatalf("the code Claude got isn't a valid code: %v, %v", ok, err)
 	}
 	if c.challenge != testChallenge || c.redirectURI != claudeRedirectURI {
 		t.Errorf("code = %+v, want Claude's challenge and redirect URI", c)
 	}
-	if g := sv.store.grants[c.grantID]; g.Email != "ada@example.com" {
-		t.Errorf("grant email = %q, want ada@example.com", g.Email)
+	if g, ok, err := sv.store.Grant(ctx, c.grantID); err != nil || !ok || g.Email != "test.ada@kthais.com" {
+		t.Errorf("grant = %+v, %v, %v; want test.ada@kthais.com", g, ok, err)
 	}
 }
 
-// TestSignInRefusesOtherDomains checks that bo@example.org gets the reconnect page and Claude gets no code.
+// TestSignInRefusesOtherDomains checks that test.bo@kthais.example gets the reconnect page and Claude gets no code.
 func TestSignInRefusesOtherDomains(t *testing.T) {
-	rec := signIn(t, New(testURL, Fake{}, "example.com"), "bo")
+	rec := signIn(t, accService(t, accDatabase(t)), "bo")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}
 	if loc := rec.Header().Get("Location"); loc != "" {
 		t.Errorf("redirected to %q, want no redirect", loc)
 	}
-	if body := rec.Body.String(); !strings.Contains(body, "bo@example.org") || !strings.Contains(body, "example.com account") {
+	if body := rec.Body.String(); !strings.Contains(body, "test.bo@kthais.example") || !strings.Contains(body, "kthais.com account") {
 		t.Errorf("body = %q, want it to name the email and the allowed domain", body)
 	}
 }
 
 // TestCallbackNeedsAFreshState checks that a made-up or reused state is refused.
 func TestCallbackNeedsAFreshState(t *testing.T) {
-	sv := New(testURL, Fake{}, "example.com")
+	sv := accService(t, accDatabase(t))
 	if rec := get(sv, "/auth/callback?code=fake-code-ada&state=made-up"); rec.Code != http.StatusBadRequest {
 		t.Errorf("made-up state: status = %d, want 400", rec.Code)
 	}

@@ -1,12 +1,7 @@
-//go:build stale17
-
-// Left out of the build on the 17-postgres-sign-ins branch: written against the in-memory store and the old
-// signatures. refactor-ticket reconciles it with the acceptance tests, then drops this tag.
-
 package signin
 
 import (
-	"sync"
+	"context"
 	"testing"
 	"time"
 )
@@ -14,15 +9,22 @@ import (
 // t0 is a fixed "now" so tests can move time forward without waiting.
 var t0 = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
+// testStore returns a store on a new, migrated database. The test is skipped without TEST_DATABASE_URL.
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	return NewStore(accOpen(t, accDatabase(t)))
+}
+
 // signedIn returns a store with one grant, its ID, and a fresh pair of tokens issued at t0.
 func signedIn(t *testing.T) (s *Store, grantID, access, refresh string) {
 	t.Helper()
-	s = NewStore()
-	grantID = s.AddGrant(Grant{Subject: "is-user-1", Email: "ada@example.com", RefreshToken: "is-refresh"})
-	if grantID == "" {
-		t.Fatal("AddGrant returned an empty ID")
+	ctx := context.Background()
+	s = testStore(t)
+	grantID, err := s.AddGrant(ctx, Grant{Subject: "is-user-1", Email: "test.ada@kthais.com", RefreshToken: "is-refresh"})
+	if err != nil || grantID == "" {
+		t.Fatalf("AddGrant = %q, %v; want an ID", grantID, err)
 	}
-	access, refresh, err := s.IssueTokens(grantID, t0)
+	access, refresh, err = s.IssueTokens(ctx, grantID, t0)
 	if err != nil {
 		t.Fatalf("IssueTokens: %v", err)
 	}
@@ -35,9 +37,9 @@ func signedIn(t *testing.T) (s *Store, grantID, access, refresh string) {
 // TestAccessTokenFindsItsGrant checks the normal case: a fresh access token leads to its grant.
 func TestAccessTokenFindsItsGrant(t *testing.T) {
 	s, grantID, access, _ := signedIn(t)
-	got, ok := s.LookupAccess(access, t0.Add(time.Minute))
-	if !ok || got != grantID {
-		t.Errorf("LookupAccess = %q, %v; want %q, true", got, ok, grantID)
+	got, ok, err := s.LookupAccess(context.Background(), access, t0.Add(time.Minute))
+	if err != nil || !ok || got != grantID {
+		t.Errorf("LookupAccess = %q, %v, %v; want %q, true, nil", got, ok, err, grantID)
 	}
 }
 
@@ -55,96 +57,57 @@ func TestAccessTokenRejections(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, ok := s.LookupAccess(tt.token, tt.now); ok {
-				t.Errorf("LookupAccess accepted it, grant %q", got)
+			if got, ok, err := s.LookupAccess(context.Background(), tt.token, tt.now); ok || err != nil {
+				t.Errorf("LookupAccess = %q, %v, %v; want refused, nil", got, ok, err)
 			}
 		})
 	}
 }
 
-// TestRefreshTokenWorksOnce checks that a refresh token finds its grant once, then never again.
-func TestRefreshTokenWorksOnce(t *testing.T) {
-	s, grantID, _, refresh := signedIn(t)
-	if got, ok := s.TakeRefresh(refresh, t0.Add(time.Hour)); !ok || got != grantID {
-		t.Fatalf("first TakeRefresh = %q, %v; want %q, true", got, ok, grantID)
-	}
-	if _, ok := s.TakeRefresh(refresh, t0.Add(time.Hour)); ok {
-		t.Error("second TakeRefresh accepted the same token")
-	}
-}
-
-// TestRefreshTokenExpires checks that a refresh token stops working after refreshLifetime.
-func TestRefreshTokenExpires(t *testing.T) {
-	s, _, _, refresh := signedIn(t)
-	if _, ok := s.TakeRefresh(refresh, t0.Add(refreshLifetime+time.Second)); ok {
-		t.Error("TakeRefresh accepted an expired token")
-	}
-}
-
-// TestDeleteGrantEndsItsTokens checks that deleting a grant makes both its tokens useless.
-func TestDeleteGrantEndsItsTokens(t *testing.T) {
-	s, grantID, access, refresh := signedIn(t)
-	s.DeleteGrant(grantID)
-	if _, ok := s.LookupAccess(access, t0); ok {
-		t.Error("LookupAccess accepted a token of a deleted grant")
-	}
-	if _, ok := s.TakeRefresh(refresh, t0); ok {
-		t.Error("TakeRefresh accepted a token of a deleted grant")
-	}
-}
-
-// TestIssueTokensNeedsAGrant checks that tokens can't be issued for a grant that doesn't exist.
+// TestIssueTokensNeedsAGrant checks that tokens can't be issued for a grant that never existed.
 func TestIssueTokensNeedsAGrant(t *testing.T) {
-	if _, _, err := NewStore().IssueTokens("no-such-grant", t0); err != errNoGrant {
+	if _, _, err := testStore(t).IssueTokens(context.Background(), "no-such-grant", t0); err != errNoGrant {
 		t.Errorf("err = %v, want errNoGrant", err)
 	}
 }
 
-// TestTokensAreStoredHashed checks that the raw tokens never appear as keys in the store.
-func TestTokensAreStoredHashed(t *testing.T) {
-	s, _, access, refresh := signedIn(t)
-	if _, raw := s.access[access]; raw {
-		t.Error("access token stored as given, want only its hash")
+// storedUnder reports whether table in s's database has a row whose hash column is key.
+func storedUnder(t *testing.T, s *Store, table, key string) bool {
+	t.Helper()
+	var found bool
+	err := s.db.QueryRow(context.Background(),
+		`SELECT EXISTS (SELECT 1 FROM `+table+` WHERE hash = $1)`, key).Scan(&found)
+	if err != nil {
+		t.Fatalf("query %s: %v", table, err)
 	}
-	if _, raw := s.refresh[refresh]; raw {
-		t.Error("refresh token stored as given, want only its hash")
-	}
-	if _, hashed := s.access[hashToken(access)]; !hashed {
-		t.Error("access token not stored under its hash")
-	}
+	return found
 }
 
-// TestStoreIsSafeForConcurrentUse runs many sign-ins at once. Without the mutex, `go test -race`
-// (which `make test` uses) reports a data race here, or the runtime crashes on a concurrent map write.
-func TestStoreIsSafeForConcurrentUse(t *testing.T) {
-	s := NewStore()
-	var wg sync.WaitGroup
-	for range 50 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			id := s.AddGrant(Grant{Subject: "is-user", Email: "ada@example.com"})
-			access, refresh, err := s.IssueTokens(id, t0)
-			if err != nil {
-				t.Errorf("IssueTokens: %v", err)
-				return
-			}
-			s.LookupAccess(access, t0)
-			s.TakeRefresh(refresh, t0)
-			s.DeleteGrant(id)
-		}()
+// TestTokensAreStoredHashed checks that the raw tokens never appear as keys in Postgres, only their hashes.
+func TestTokensAreStoredHashed(t *testing.T) {
+	s, _, access, refresh := signedIn(t)
+	for table, raw := range map[string]string{"sign_in_access_tokens": access, "sign_in_refresh_tokens": refresh} {
+		if storedUnder(t, s, table, raw) {
+			t.Errorf("%s: token stored as given, want only its hash", table)
+		}
+		if !storedUnder(t, s, table, hashToken(raw)) {
+			t.Errorf("%s: token not stored under its hash", table)
+		}
 	}
-	wg.Wait()
 }
 
 // withCode returns a store with one grant, its ID, and a fresh authorization code for it issued at t0.
 func withCode(t *testing.T) (s *Store, grantID, raw string) {
 	t.Helper()
-	s = NewStore()
-	grantID = s.AddGrant(Grant{Subject: "is-user-1", Email: "ada@example.com"})
-	raw = s.AddCode(grantID, "the-challenge", "https://claude.ai/api/mcp/auth_callback", t0)
-	if raw == "" {
-		t.Fatal("AddCode returned an empty code")
+	ctx := context.Background()
+	s = testStore(t)
+	grantID, err := s.AddGrant(ctx, Grant{Subject: "is-user-1", Email: "test.ada@kthais.com"})
+	if err != nil {
+		t.Fatalf("AddGrant: %v", err)
+	}
+	raw, err = s.AddCode(ctx, grantID, "the-challenge", "https://claude.ai/api/mcp/auth_callback", t0)
+	if err != nil || raw == "" {
+		t.Fatalf("AddCode = %q, %v; want a code", raw, err)
 	}
 	return s, grantID, raw
 }
@@ -152,80 +115,52 @@ func withCode(t *testing.T) (s *Store, grantID, raw string) {
 // TestCodeWorksOnce checks that a code gives back everything it was issued with, once, then never again.
 func TestCodeWorksOnce(t *testing.T) {
 	s, grantID, raw := withCode(t)
-	c, ok := s.TakeCode(raw, t0.Add(10*time.Second))
-	if !ok {
-		t.Fatal("first TakeCode refused a fresh code")
+	ctx := context.Background()
+	c, ok, err := s.TakeCode(ctx, raw, t0.Add(10*time.Second))
+	if err != nil || !ok {
+		t.Fatalf("first TakeCode = %v, %v; want a fresh code accepted", ok, err)
 	}
 	if c.grantID != grantID || c.challenge != "the-challenge" || c.redirectURI != "https://claude.ai/api/mcp/auth_callback" {
 		t.Errorf("TakeCode = %+v, want grant %q, the challenge and the redirect URI it was issued with", c, grantID)
 	}
-	if _, ok := s.TakeCode(raw, t0.Add(10*time.Second)); ok {
-		t.Error("second TakeCode accepted the same code")
+	if _, ok, err := s.TakeCode(ctx, raw, t0.Add(10*time.Second)); ok || err != nil {
+		t.Errorf("second TakeCode = %v, %v; want refused, nil", ok, err)
 	}
 }
 
-// TestCodeRejections checks every way a code must fail.
-func TestCodeRejections(t *testing.T) {
-	tests := []struct {
-		name  string
-		setup func(s *Store, grantID string)
-		code  func(raw string) string
-		now   time.Time
-	}{
-		{"unknown", nil, func(string) string { return "not-a-code" }, t0},
-		{"expired", nil, func(raw string) string { return raw }, t0.Add(codeLifetime + time.Second)},
-		{"grant deleted", func(s *Store, id string) { s.DeleteGrant(id) }, func(raw string) string { return raw }, t0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s, grantID, raw := withCode(t)
-			if tt.setup != nil {
-				tt.setup(s, grantID)
-			}
-			if c, ok := s.TakeCode(tt.code(raw), tt.now); ok {
-				t.Errorf("TakeCode accepted it: %+v", c)
-			}
-		})
+// TestUnknownCodeIsRefused checks that a code never given out is refused, without an error.
+func TestUnknownCodeIsRefused(t *testing.T) {
+	s, _, _ := withCode(t)
+	if c, ok, err := s.TakeCode(context.Background(), "not-a-code", t0); ok || err != nil {
+		t.Errorf("TakeCode = %+v, %v, %v; want refused, nil", c, ok, err)
 	}
 }
 
-// TestCodesAreStoredHashed checks that the raw code never appears as a key in the store.
+// TestCodesAreStoredHashed checks that the raw code never appears as a key in Postgres, only its hash.
 func TestCodesAreStoredHashed(t *testing.T) {
 	s, _, raw := withCode(t)
-	if _, stored := s.codes[raw]; stored {
+	if storedUnder(t, s, "sign_in_codes", raw) {
 		t.Error("code stored as given, want only its hash")
 	}
-	if _, stored := s.codes[hashToken(raw)]; !stored {
+	if !storedUnder(t, s, "sign_in_codes", hashToken(raw)) {
 		t.Error("code not stored under its hash")
 	}
-}
-
-// TestCodesAreSafeForConcurrentUse trades many codes at once; `go test -race` reports a missing lock.
-func TestCodesAreSafeForConcurrentUse(t *testing.T) {
-	s := NewStore()
-	id := s.AddGrant(Grant{Subject: "is-user", Email: "ada@example.com"})
-	var wg sync.WaitGroup
-	for range 50 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s.TakeCode(s.AddCode(id, "c", "r", t0), t0)
-		}()
-	}
-	wg.Wait()
 }
 
 // TestGrantLookup checks that Grant finds a stored grant, and nothing for a deleted or unknown one.
 func TestGrantLookup(t *testing.T) {
 	s, grantID, _, _ := signedIn(t)
-	if g, ok := s.Grant(grantID); !ok || g.Email != "ada@example.com" {
-		t.Errorf("Grant = %+v, %v; want ada's grant, true", g, ok)
+	ctx := context.Background()
+	if g, ok, err := s.Grant(ctx, grantID); err != nil || !ok || g.Email != "test.ada@kthais.com" {
+		t.Errorf("Grant = %+v, %v, %v; want ada's grant, true, nil", g, ok, err)
 	}
-	s.DeleteGrant(grantID)
-	if _, ok := s.Grant(grantID); ok {
-		t.Error("Grant found a deleted grant")
+	if err := s.DeleteGrant(ctx, grantID); err != nil {
+		t.Fatalf("DeleteGrant: %v", err)
 	}
-	if _, ok := s.Grant("no-such-grant"); ok {
-		t.Error("Grant found an unknown grant")
+	if _, ok, err := s.Grant(ctx, grantID); ok || err != nil {
+		t.Errorf("Grant after delete = %v, %v; want gone, nil", ok, err)
+	}
+	if _, ok, err := s.Grant(ctx, "no-such-grant"); ok || err != nil {
+		t.Errorf("Grant for an unknown ID = %v, %v; want gone, nil", ok, err)
 	}
 }

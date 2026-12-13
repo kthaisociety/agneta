@@ -1,11 +1,7 @@
-//go:build stale17
-
-// Left out of the build on the 17-postgres-sign-ins branch: written against the in-memory store and the old
-// signatures. refactor-ticket reconciles it with the acceptance tests, then drops this tag.
-
 package signin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -79,7 +75,7 @@ func tokensFor(t *testing.T, sv *Service, key string) (access, refresh string) {
 
 // TestCodeBecomesTokens checks that the code and verifier give working tokens, once.
 func TestCodeBecomesTokens(t *testing.T) {
-	sv := New(testURL, Fake{}, "example.com")
+	sv := accService(t, accDatabase(t))
 	code := codeFor(t, sv, "ada")
 	status, body := postToken(t, sv, trade(code, nil))
 	if status != http.StatusOK {
@@ -88,8 +84,8 @@ func TestCodeBecomesTokens(t *testing.T) {
 	if body["token_type"] != "Bearer" || body["expires_in"] != float64(3600) || body["refresh_token"] == "" {
 		t.Errorf("answer = %v, want a Bearer token for 3600 s and a refresh token", body)
 	}
-	if _, ok := sv.store.LookupAccess(body["access_token"].(string), time.Now()); !ok {
-		t.Error("the access token doesn't work")
+	if _, ok, err := sv.store.LookupAccess(context.Background(), body["access_token"].(string), time.Now()); !ok || err != nil {
+		t.Errorf("the access token doesn't work: %v, %v", ok, err)
 	}
 	if status, body := postToken(t, sv, trade(code, nil)); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
 		t.Errorf("trading the same code again: %d %v, want 400 invalid_grant", status, body)
@@ -113,7 +109,7 @@ func TestCodeTradeRejections(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sv := New(testURL, Fake{}, "example.com")
+			sv := accService(t, accDatabase(t))
 			code := codeFor(t, sv, "ada")
 			status, body := postToken(t, sv, trade(code, tt.edit))
 			if status != tt.wantStatus || body["error"] != tt.wantError {
@@ -125,7 +121,7 @@ func TestCodeTradeRejections(t *testing.T) {
 
 // TestRefreshGivesNewTokens checks the hourly refresh: a new pair, and the old refresh token spent.
 func TestRefreshGivesNewTokens(t *testing.T) {
-	sv := New(testURL, Fake{}, "example.com")
+	sv := accService(t, accDatabase(t))
 	_, refresh := tokensFor(t, sv, "ada")
 	status, body := postToken(t, sv, refreshWith(refresh))
 	if status != http.StatusOK {
@@ -134,24 +130,10 @@ func TestRefreshGivesNewTokens(t *testing.T) {
 	if body["refresh_token"] == refresh {
 		t.Error("refresh gave back the same refresh token, want a new one")
 	}
-	if _, ok := sv.store.LookupAccess(body["access_token"].(string), time.Now()); !ok {
-		t.Error("the new access token doesn't work")
+	if _, ok, err := sv.store.LookupAccess(context.Background(), body["access_token"].(string), time.Now()); !ok || err != nil {
+		t.Errorf("the new access token doesn't work: %v, %v", ok, err)
 	}
 	if status, body := postToken(t, sv, refreshWith(refresh)); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
 		t.Errorf("reusing the old refresh token: %d %v, want 400 invalid_grant", status, body)
-	}
-}
-
-// TestRefreshEndsARevokedGrant checks that when identity-service revokes cy, the refresh fails and cy's
-// access token stops working too.
-func TestRefreshEndsARevokedGrant(t *testing.T) {
-	sv := New(testURL, Fake{}, "example.com")
-	access, refresh := tokensFor(t, sv, "cy")
-	status, body := postToken(t, sv, refreshWith(refresh))
-	if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
-		t.Fatalf("refresh for cy: %d %v, want 400 invalid_grant", status, body)
-	}
-	if _, ok := sv.store.LookupAccess(access, time.Now()); ok {
-		t.Error("cy's access token still works after the revocation")
 	}
 }

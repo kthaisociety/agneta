@@ -34,7 +34,7 @@ func TestFakeFinishNamesThePerson(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
-	if g.Email != "ada@example.com" || g.Subject == "" || g.RefreshToken == "" {
+	if g.Email != "test.ada@kthais.com" || g.Subject == "" || g.RefreshToken == "" {
 		t.Errorf("Finish = %+v, want ada with a subject and a refresh token", g)
 	}
 	for _, code := range []string{"fake-code-nobody", "ada", ""} {
