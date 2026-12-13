@@ -45,7 +45,8 @@ func (sv *Service) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 		redirectURI: q.Get("redirect_uri"),
 	}, time.Now())
 	if err != nil {
-		panic("not implemented: Postgres failed")
+		unavailable(w)
+		return
 	}
 	http.Redirect(w, r, sv.identity.SignInURL(state), http.StatusFound)
 }
@@ -55,36 +56,56 @@ func (sv *Service) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 // grant, and sends the browser back to Claude with a one-time code.
 func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	p, ok, err := sv.store.TakePending(r.Context(), q.Get("state"), time.Now())
-	if err != nil {
-		panic("not implemented: Postgres failed")
-	}
-	if !ok {
-		http.Error(w, "This sign-in has expired or was already used. Close this window and connect again from Claude.",
-			http.StatusBadRequest)
+	state := q.Get("state")
+	// Only peeked here: the sign-in is spent below, together with storing what it gave, so a Postgres failure
+	// part-way leaves it unspent and the Advisor can try the same sign-in again.
+	if _, ok, err := sv.store.peekPending(r.Context(), state, time.Now()); err != nil {
+		unavailable(w)
+		return
+	} else if !ok {
+		expired(w)
 		return
 	}
 
 	g, err := sv.identity.Finish(r.Context(), q.Get("code"))
 	if err != nil {
-		http.Error(w, "Sign-in failed. Close this window and connect again from Claude.", http.StatusBadGateway)
+		if sv.spendPending(w, r, state) {
+			http.Error(w, "Sign-in failed. Close this window and connect again from Claude.", http.StatusBadGateway)
+		}
 		return
 	}
 	if !allowedEmail(g.Email, sv.allowedDomain) {
-		// Plain text, so the email can't inject anything into the page.
-		http.Error(w, fmt.Sprintf("You signed in as %s. Close this window and connect again with your %s account.",
-			g.Email, sv.allowedDomain), http.StatusForbidden)
+		if sv.spendPending(w, r, state) {
+			// Plain text, so the email can't inject anything into the page.
+			http.Error(w, fmt.Sprintf("You signed in as %s. Close this window and connect again with your %s account.",
+				g.Email, sv.allowedDomain), http.StatusForbidden)
+		}
 		return
 	}
 
-	// Save the user and write the ticket
-	grantID, err := sv.store.AddGrant(r.Context(), g)
+	// Spend the sign-in, save the person and write the ticket, all or nothing.
+	var p pending
+	var code string
+	var ok bool
+	err = sv.store.inTx(r.Context(), func(tx *Store) error {
+		var err error
+		if p, ok, err = tx.TakePending(r.Context(), state, time.Now()); err != nil || !ok {
+			return err // a parallel callback won the race: nothing else to do
+		}
+		grantID, err := tx.AddGrant(r.Context(), g)
+		if err != nil {
+			return err
+		}
+		code, err = tx.AddCode(r.Context(), grantID, p.challenge, p.redirectURI, time.Now())
+		return err
+	})
 	if err != nil {
-		panic("not implemented: Postgres failed")
+		unavailable(w)
+		return
 	}
-	code, err := sv.store.AddCode(r.Context(), grantID, p.challenge, p.redirectURI, time.Now())
-	if err != nil {
-		panic("not implemented: Postgres failed")
+	if !ok {
+		expired(w)
+		return
 	}
 
 	back := url.Values{"code": {code}}
@@ -92,4 +113,20 @@ func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 		back.Set("state", p.claudeState)
 	}
 	http.Redirect(w, r, p.redirectURI+"?"+back.Encode(), http.StatusFound)
+}
+
+// expired answers a callback whose sign-in is unknown, expired or already finished.
+func expired(w http.ResponseWriter) {
+	http.Error(w, "This sign-in has expired or was already used. Close this window and connect again from Claude.",
+		http.StatusBadRequest)
+}
+
+// spendPending spends a sign-in that ends without a code, so it can't be finished again. It reports whether the
+// caller should go on to answer; if Postgres failed it has already answered with a server error.
+func (sv *Service) spendPending(w http.ResponseWriter, r *http.Request, state string) bool {
+	if _, _, err := sv.store.TakePending(r.Context(), state, time.Now()); err != nil {
+		unavailable(w)
+		return false
+	}
+	return true
 }

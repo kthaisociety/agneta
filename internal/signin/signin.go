@@ -3,6 +3,7 @@ package signin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -28,7 +29,17 @@ type Service struct {
 // Whenever Postgres fails, the request that needed it gets a server error (5xx) and nothing is spent: no token,
 // code or sign-in in progress is used up, and no grant ends. Postgres failing never signs anyone out.
 func New(publicURL string, pool *pgxpool.Pool, identity Identity, allowedDomain string) *Service {
-	panic("not implemented")
+	return &Service{publicURL: publicURL, store: NewStore(pool), identity: identity, allowedDomain: allowedDomain}
+}
+
+// errUnavailable is what a request that needed Postgres gets when Postgres failed. It says nothing about the
+// failure itself, since the SDK sends a verifier's error text to the client.
+var errUnavailable = errors.New("sign-in storage is unavailable; try again later")
+
+// unavailable answers a browser request that needed Postgres when Postgres failed: a server error, so nobody is
+// told their sign-in has ended.
+func unavailable(w http.ResponseWriter) {
+	http.Error(w, "agneta can't reach its database right now. Try again in a minute.", http.StatusServiceUnavailable)
 }
 
 // Register adds the sign-in routes to mux.
@@ -81,7 +92,8 @@ func (sv *Service) Protect(next http.Handler) http.Handler {
 func (sv *Service) verify(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
 	// Ok → &auth.TokenInfo{UserID: grantID}, nil.
 	if grantID, ok, err := sv.store.LookupAccess(ctx, token, time.Now()); err != nil {
-		panic("not implemented: Postgres failed")
+		// Not ErrInvalidToken: the SDK answers any other error with 500, never 401, so Claude keeps the token.
+		return nil, errUnavailable
 	} else if !ok {
 		return nil, auth.ErrInvalidToken
 	} else {
@@ -94,5 +106,5 @@ func (sv *Service) verify(ctx context.Context, token string, _ *http.Request) (*
 // once the grant has ended. An error means Postgres failed, never that the grant has ended. Reports take their
 // author from here, never from the report itself. Never return it from a tool, an API or a prompt (AGENTS.md).
 func (sv *Service) Author(ctx context.Context, grantID string) (author Grant, ok bool, err error) {
-	panic("not implemented")
+	return sv.store.Grant(ctx, grantID)
 }

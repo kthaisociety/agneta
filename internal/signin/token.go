@@ -33,20 +33,36 @@ func (sv *Service) serveToken(w http.ResponseWriter, r *http.Request) {
 // tradeCode turns a one-time code into tokens, if whoever sends it also proves they started the sign-in.
 func (sv *Service) tradeCode(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
-	c, ok, err := sv.store.TakeCode(r.Context(), f.Get("code"), time.Now())
-	if err != nil {
-		panic("not implemented: Postgres failed")
-	}
-	if !ok {
+	var c code
+	var ok, matches bool
+	var access, refresh string
+	// Spending the code and issuing the tokens is one transaction: if Postgres fails part-way, the code is
+	// still there for Claude to try again.
+	err := sv.store.inTx(r.Context(), func(tx *Store) error {
+		var err error
+		if c, ok, err = tx.TakeCode(r.Context(), f.Get("code"), time.Now()); err != nil || !ok {
+			return err
+		}
+		// A code is spent once presented, so a mismatch commits the spend and gives out nothing.
+		matches = f.Get("redirect_uri") == c.redirectURI && verifyPKCE(f.Get("code_verifier"), c.challenge)
+		if !matches {
+			return nil
+		}
+		access, refresh, err = tx.IssueTokens(r.Context(), c.grantID, time.Now())
+		return err
+	})
+	switch {
+	case errors.Is(err, errNoGrant): // the grant was deleted in the meantime
+		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has ended. Connect again.")
+	case err != nil:
+		storageError(w)
+	case !ok:
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The code is unknown, expired or already used.")
-		return
-	}
-	// The code is spent from here on, so any failure below means Claude has to start the sign-in again.
-	if f.Get("redirect_uri") != c.redirectURI || !verifyPKCE(f.Get("code_verifier"), c.challenge) {
+	case !matches:
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The redirect_uri or the PKCE code_verifier doesn't match.")
-		return
+	default:
+		writeTokens(w, access, refresh)
 	}
-	sv.issue(w, r, c.grantID)
 }
 
 // refresh gives a fresh pair of tokens, if identity-service still lets the person in. Revoked means the
@@ -55,18 +71,20 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	old := r.PostForm.Get("refresh_token")
 	grantID, g, ok, err := sv.store.PeekRefresh(r.Context(), old, time.Now())
 	if err != nil {
-		panic("not implemented: Postgres failed")
+		storageError(w)
+		return
 	}
 	if !ok {
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The refresh token is unknown, expired or already used.")
 		return
 	}
 
-	// Asked without holding the store's lock: a network call must never block every other request.
+	// Asked outside any transaction: a network call must never hold a database connection or row.
 	newIdentityToken, err := sv.identity.Refresh(r.Context(), g.RefreshToken)
 	if errors.Is(err, ErrRevoked) {
 		if err := sv.store.DeleteGrant(r.Context(), grantID); err != nil {
-			panic("not implemented: Postgres failed")
+			storageError(w)
+			return
 		}
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has been revoked. Connect again.")
 		return
@@ -76,35 +94,46 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Spend the old token now. If a parallel refresh already spent it, that one wins and this one stops.
-	if _, ok, err := sv.store.TakeRefresh(r.Context(), old, time.Now()); err != nil {
-		panic("not implemented: Postgres failed")
-	} else if !ok {
+	// Spend the old token, keep identity-service's new one and issue new tokens, all or nothing. If a parallel
+	// refresh already spent the old token, that one wins and this one stops.
+	var access, refresh string
+	err = sv.store.inTx(r.Context(), func(tx *Store) error {
+		var err error
+		if _, ok, err = tx.TakeRefresh(r.Context(), old, time.Now()); err != nil || !ok {
+			return err
+		}
+		if err = tx.SetIdentityRefresh(r.Context(), grantID, newIdentityToken); err != nil {
+			return err
+		}
+		access, refresh, err = tx.IssueTokens(r.Context(), grantID, time.Now())
+		return err
+	})
+	switch {
+	case errors.Is(err, errNoGrant): // the grant was deleted in the meantime
+		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has ended. Connect again.")
+	case err != nil:
+		storageError(w)
+	case !ok:
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The refresh token was already used.")
-		return
+	default:
+		writeTokens(w, access, refresh)
 	}
-	if err := sv.store.SetIdentityRefresh(r.Context(), grantID, newIdentityToken); err != nil {
-		panic("not implemented: Postgres failed")
-	}
-	sv.issue(w, r, grantID)
 }
 
-// issue answers with a fresh access and refresh token for the grant.
-func (sv *Service) issue(w http.ResponseWriter, r *http.Request, grantID string) {
-	access, refresh, err := sv.store.IssueTokens(r.Context(), grantID, time.Now())
-	if err != nil && !errors.Is(err, errNoGrant) {
-		panic("not implemented: Postgres failed")
-	}
-	if err != nil { // the grant was deleted in the meantime
-		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has ended. Connect again.")
-		return
-	}
+// writeTokens answers with a fresh access and refresh token.
+func writeTokens(w http.ResponseWriter, access, refresh string) {
 	writeToken(w, http.StatusOK, map[string]any{
 		"access_token":  access,
 		"token_type":    "Bearer",
 		"expires_in":    int(accessLifetime.Seconds()),
 		"refresh_token": refresh,
 	})
+}
+
+// storageError answers a token request when Postgres failed: a server error, never invalid_grant, so Claude
+// keeps its code or refresh token and tries again.
+func storageError(w http.ResponseWriter) {
+	tokenError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Sign-in storage is unavailable. Try again.")
 }
 
 // tokenError answers in the error format of RFC 6749 §5.2, which Claude reads to decide what to do next.

@@ -32,9 +32,9 @@ type fakePerson struct {
 //
 // Synthetic people are test.-prefixed kthais.com addresses, plus kthais.example for the refused one (ADR 0004).
 var fakePeople = []fakePerson{
-	{"ada", "ada@example.com", "signs in normally"},
-	{"bo", "bo@example.org", "outside the allowed domain: gets the reconnect page"},
-	{"cy", "cy@example.com", "signs in, but access is revoked at the next refresh"},
+	{"ada", "test.ada@kthais.com", "signs in normally"},
+	{"bo", "test.bo@kthais.example", "outside the allowed domain: gets the reconnect page"},
+	{"cy", "test.cy@kthais.com", "signs in, but access is revoked at the next refresh"},
 }
 
 // The prefixes on what the fake hands out, so Finish and Refresh can tell which person it was.

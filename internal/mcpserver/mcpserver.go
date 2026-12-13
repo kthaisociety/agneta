@@ -87,7 +87,9 @@ func submitReport(logger *slog.Logger, authors Authors, save SaveFunc) mcp.ToolH
 		if authors != nil && req.Extra != nil && req.Extra.TokenInfo != nil {
 			author, ok, err := authors(ctx, req.Extra.TokenInfo.UserID)
 			if err != nil {
-				panic("not implemented: Postgres failed")
+				logger.Error("cannot find the report's author", "err", err)
+				return failed("agneta could not check your sign-in just now. Nothing was saved; call submit_report " +
+					"again later with the same report."), nil
 			}
 			if !ok {
 				return failed("Your sign-in has ended. Ask the Advisor to reconnect the Agneta connector in " +
