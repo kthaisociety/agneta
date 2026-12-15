@@ -71,17 +71,15 @@ func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 
 	g, err := sv.identity.Finish(r.Context(), q.Get("code"))
 	if err != nil {
-		if sv.spendPending(w, r, state) {
-			http.Error(w, "Sign-in failed. Close this window and connect again from Claude.", http.StatusBadGateway)
-		}
+		sv.failPending(w, r, state, "Sign-in failed. Close this window and connect again from Claude.",
+			http.StatusBadGateway)
 		return
 	}
 	if !allowedEmail(g.Email, sv.allowedDomain) {
-		if sv.spendPending(w, r, state) {
-			// Plain text, so the email can't inject anything into the page.
-			http.Error(w, fmt.Sprintf("You signed in as %s. Close this window and connect again with your %s account.",
-				g.Email, sv.allowedDomain), http.StatusForbidden)
-		}
+		// Plain text, so the email can't inject anything into the page.
+		sv.failPending(w, r, state, fmt.Sprintf(
+			"You signed in as %s. Close this window and connect again with your %s account.",
+			g.Email, sv.allowedDomain), http.StatusForbidden)
 		return
 	}
 
@@ -121,12 +119,12 @@ func expired(w http.ResponseWriter) {
 		http.StatusBadRequest)
 }
 
-// spendPending spends a sign-in that ends without a code, so it can't be finished again. It reports whether the
-// caller should go on to answer; if Postgres failed it has already answered with a server error.
-func (sv *Service) spendPending(w http.ResponseWriter, r *http.Request, state string) bool {
+// failPending ends a sign-in without a code: it spends the sign-in, so it can't be finished again, and answers
+// with msg and status. If Postgres fails it answers with a server error instead.
+func (sv *Service) failPending(w http.ResponseWriter, r *http.Request, state, msg string, status int) {
 	if _, _, err := sv.store.TakePending(r.Context(), state, time.Now()); err != nil {
 		unavailable(w)
-		return false
+		return
 	}
-	return true
+	http.Error(w, msg, status)
 }
