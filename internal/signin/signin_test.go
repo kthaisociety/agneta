@@ -1,25 +1,39 @@
 package signin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 )
 
-const testURL = "https://agneta.example.com"
+const (
+	testURL    = "https://agneta.example.com"
+	testDomain = "kthais.com" // the default AUTH_ALLOWED_EMAIL_DOMAIN, which the fake's people are made for
+)
 
-// protected returns a service and its Protect-wrapped handler, which answers 200 with the grant ID it was given.
-func protected() (*Service, http.Handler) {
-	sv := New(testURL, Fake{}, "example.com")
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// testService starts agneta's sign-in with the fake on dbURL, as a fresh process would. A second testService on
+// the same dbURL is a restart, or another replica.
+func testService(t *testing.T, dbURL string) *Service {
+	t.Helper()
+	return New(quiet, testURL, openPool(t, dbURL), Fake{}, testDomain)
+}
+
+// downService is a Service on dbURL while Postgres is down.
+func downService(t *testing.T, dbURL string) *Service {
+	t.Helper()
+	return New(quiet, testURL, closedPool(t, dbURL), Fake{}, testDomain)
+}
+
+// protect wraps, in sv's token check, a handler that answers 200 with the caller's grant ID.
+func protect(sv *Service) http.Handler {
+	return sv.Protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(auth.TokenInfoFromContext(r.Context()).UserID))
-	})
-	return sv, sv.Protect(next)
+	}))
 }
 
 // call sends GET /mcp to h with the given Authorization header ("" sends none).
@@ -33,10 +47,47 @@ func call(h http.Handler, authorization string) *httptest.ResponseRecorder {
 	return rec
 }
 
+// callMCP calls /mcp on sv with access as the bearer token.
+func callMCP(sv *Service, access string) *httptest.ResponseRecorder {
+	return call(protect(sv), "Bearer "+access)
+}
+
+// grantOf returns the grant ID behind access on sv, failing unless /mcp lets it through.
+func grantOf(t *testing.T, sv *Service, access string) string {
+	t.Helper()
+	rec := callMCP(sv, access)
+	if rec.Code != http.StatusOK || rec.Body.String() == "" {
+		t.Fatalf("/mcp with the access token: status %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	return rec.Body.String()
+}
+
+// isServerError fails the test unless status is a 5xx.
+func isServerError(t *testing.T, what string, status int) {
+	t.Helper()
+	if status < 500 || status > 599 {
+		t.Fatalf("%s with Postgres down: status %d, want a server error (5xx)", what, status)
+	}
+}
+
+// revokedCy signs cy in on one replica and has the next refresh revoke them there. It returns the database,
+// cy's grant ID, and the access and refresh token cy held.
+func revokedCy(t *testing.T) (dbURL, grantID, access, refresh string) {
+	t.Helper()
+	dbURL = testDatabase(t)
+	sv := testService(t, dbURL)
+	access, refresh = tokensFor(t, sv, "cy")
+	grantID = grantOf(t, sv, access)
+	if status, body := postToken(t, sv, refreshWith(refresh)); status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+		t.Fatalf("refresh for cy: status %d, %v; want 400 invalid_grant", status, body)
+	}
+	return dbURL, grantID, access, refresh
+}
+
 // TestProtectRejectsWithoutAValidToken checks that a missing or unknown token gets 401 and the pointer
 // Claude follows to start signing in.
 func TestProtectRejectsWithoutAValidToken(t *testing.T) {
-	_, h := protected()
+	h := protect(testService(t, testDatabase(t)))
 	for _, authorization := range []string{"", "Bearer not-a-token", "Basic abc"} {
 		t.Run(authorization, func(t *testing.T) {
 			rec := call(h, authorization)
@@ -51,31 +102,63 @@ func TestProtectRejectsWithoutAValidToken(t *testing.T) {
 	}
 }
 
-// TestProtectLetsAValidTokenThrough checks that a fresh access token reaches the MCP handler with its grant ID.
-func TestProtectLetsAValidTokenThrough(t *testing.T) {
-	sv, h := protected()
-	grantID := sv.store.AddGrant(Grant{Subject: "is-user-1", Email: "ada@example.com"})
-	access, _, err := sv.store.IssueTokens(grantID, time.Now())
-	if err != nil {
-		t.Fatalf("IssueTokens: %v", err)
-	}
-	rec := call(h, "Bearer "+access)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
-	}
-	if got := rec.Body.String(); got != grantID {
-		t.Errorf("handler saw grant %q, want %q", got, grantID)
+// TestAccessTokenSurvivesRestart checks that /mcp accepts, after a restart, an access token given out before it.
+func TestAccessTokenSurvivesRestart(t *testing.T) {
+	dbURL := testDatabase(t)
+	access, _ := tokensFor(t, testService(t, dbURL), "ada")
+
+	grantOf(t, testService(t, dbURL), access)
+}
+
+// TestAuthorSurvivesRestart checks that, after a restart, Author still finds who is behind a grant.
+func TestAuthorSurvivesRestart(t *testing.T) {
+	dbURL := testDatabase(t)
+	access, _ := tokensFor(t, testService(t, dbURL), "ada")
+	after := testService(t, dbURL)
+
+	g, ok, err := after.Author(context.Background(), grantOf(t, after, access))
+	if err != nil || !ok || g.Email != "test.ada@kthais.com" {
+		t.Errorf("Author = %+v, %v, %v; want test.ada@kthais.com, true, nil", g, ok, err)
 	}
 }
 
-// TestProtectRejectsADeletedGrant checks that a token stops working once its grant is gone.
-func TestProtectRejectsADeletedGrant(t *testing.T) {
-	sv, h := protected()
-	grantID := sv.store.AddGrant(Grant{Subject: "is-user-1", Email: "ada@example.com"})
-	access, _, _ := sv.store.IssueTokens(grantID, time.Now())
-	sv.store.DeleteGrant(grantID)
-	if rec := call(h, "Bearer "+access); rec.Code != http.StatusUnauthorized {
-		t.Errorf("status = %d, want 401", rec.Code)
+// TestRevokedAccessTokenStopsWorking checks that once cy is revoked, their access token is refused, on every
+// replica.
+func TestRevokedAccessTokenStopsWorking(t *testing.T) {
+	dbURL, _, access, _ := revokedCy(t)
+	if rec := callMCP(testService(t, dbURL), access); rec.Code != http.StatusUnauthorized {
+		t.Errorf("/mcp with cy's access token: status %d, want 401", rec.Code)
+	}
+}
+
+// TestRevokedGrantHasNoAuthor checks that once cy is revoked, Author finds nobody behind their grant, without an
+// error.
+func TestRevokedGrantHasNoAuthor(t *testing.T) {
+	dbURL, grantID, _, _ := revokedCy(t)
+	if g, ok, err := testService(t, dbURL).Author(context.Background(), grantID); ok || err != nil {
+		t.Errorf("Author = %+v, %v, %v; want nobody, false, nil", g, ok, err)
+	}
+}
+
+// TestMCPWithPostgresDownIsAServerError checks that /mcp answers a server error, not 401, when Postgres can't
+// check the token.
+func TestMCPWithPostgresDownIsAServerError(t *testing.T) {
+	dbURL := testDatabase(t)
+	access, _ := tokensFor(t, testService(t, dbURL), "ada")
+
+	isServerError(t, "/mcp", callMCP(downService(t, dbURL), access).Code)
+}
+
+// TestAuthorWithPostgresDownIsAnError checks that Author returns an error, not "grant ended", when Postgres
+// fails.
+func TestAuthorWithPostgresDownIsAnError(t *testing.T) {
+	dbURL := testDatabase(t)
+	sv := testService(t, dbURL)
+	access, _ := tokensFor(t, sv, "ada")
+	grantID := grantOf(t, sv, access)
+
+	if _, ok, err := downService(t, dbURL).Author(context.Background(), grantID); err == nil || ok {
+		t.Errorf("Author with Postgres down: ok %v, err %v; want false and an error", ok, err)
 	}
 }
 
@@ -100,7 +183,7 @@ func getJSON(t *testing.T, sv *Service, path string) map[string]any {
 func TestProtectedResourceMetadata(t *testing.T) {
 	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
 		t.Run(path, func(t *testing.T) {
-			doc := getJSON(t, New(testURL, Fake{}, "example.com"), path)
+			doc := getJSON(t, New(quiet, testURL, nil, Fake{}, testDomain), path)
 			if doc["resource"] != testURL+"/mcp" {
 				t.Errorf("resource = %v, want %s/mcp", doc["resource"], testURL)
 			}
@@ -114,7 +197,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 
 // TestAuthServerMetadata checks the fields Claude needs to sign in with its published client ID.
 func TestAuthServerMetadata(t *testing.T) {
-	doc := getJSON(t, New(testURL, Fake{}, "example.com"), "/.well-known/oauth-authorization-server")
+	doc := getJSON(t, New(quiet, testURL, nil, Fake{}, testDomain), "/.well-known/oauth-authorization-server")
 	checks := map[string]any{
 		"issuer":                                testURL,
 		"authorization_endpoint":                testURL + "/oauth/authorize",

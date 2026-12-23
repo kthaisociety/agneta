@@ -18,18 +18,29 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kthaisociety/agneta/internal/config"
+	"github.com/kthaisociety/agneta/internal/db"
+	"github.com/kthaisociety/agneta/internal/db/dbtest"
 )
 
 // serve starts agneta's routes with sign-in on and the fake identity-service, wired the way main wires them,
-// and returns the address Claude would use. It skips run, and with it Postgres: signing in never touches it.
+// and returns the address Claude would use. Sign-in keeps its state in a new, migrated database
+// (docs/adr/0004), so the test is skipped without TEST_DATABASE_URL.
 func serve(t *testing.T) string {
 	t.Helper()
+	pool, err := db.Open(context.Background(), dbtest.EmptyDatabase(t))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if err := db.Migrate(context.Background(), pool, quiet); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
 	// PUBLIC_URL must be the server's own address, which exists only once the server does: the handler is
 	// filled in right after the server starts.
 	var h http.Handler
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	t.Cleanup(srv.Close)
-	h = handler(config.Config{PublicURL: srv.URL, IdentityFake: true, AllowedEmailDomain: "example.com"}, quiet, saveNothing)
+	h = handler(config.Config{PublicURL: srv.URL, IdentityFake: true, AllowedEmailDomain: "kthais.com"}, quiet, pool, saveNothing)
 	return srv.URL
 }
 

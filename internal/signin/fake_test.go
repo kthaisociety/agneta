@@ -20,10 +20,23 @@ func TestFakePageLinksEveryPersonToTheCallback(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, p := range fakePeople {
-		want := "/auth/callback?code=fake-code-" + p.Key + "&amp;state=s%261"
+	for _, key := range []string{"ada", "bo", "cy"} {
+		want := "/auth/callback?code=fake-code-" + key + "&amp;state=s%261"
 		if !strings.Contains(body, want) {
-			t.Errorf("page has no link %q for %s:\n%s", want, p.Email, body)
+			t.Errorf("page has no link %q for %s:\n%s", want, key, body)
+		}
+	}
+}
+
+// TestFakeOffersTheTestPeople checks that the fake sign-in page offers the three AIS-style people.
+func TestFakeOffersTheTestPeople(t *testing.T) {
+	mux := http.NewServeMux()
+	Fake{}.Register(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, Fake{}.SignInURL("s"), nil))
+	for _, email := range []string{"test.ada@kthais.com", "test.bo@kthais.example", "test.cy@kthais.com"} {
+		if !strings.Contains(rec.Body.String(), email) {
+			t.Errorf("the fake sign-in page doesn't offer %s:\n%s", email, rec.Body.String())
 		}
 	}
 }
@@ -34,7 +47,7 @@ func TestFakeFinishNamesThePerson(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
-	if g.Email != "ada@example.com" || g.Subject == "" || g.RefreshToken == "" {
+	if g.Email != "test.ada@kthais.com" || g.Subject == "" || g.RefreshToken == "" {
 		t.Errorf("Finish = %+v, want ada with a subject and a refresh token", g)
 	}
 	for _, code := range []string{"fake-code-nobody", "ada", ""} {
