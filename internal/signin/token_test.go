@@ -230,7 +230,7 @@ func TestRevokedRefreshTokenStopsWorking(t *testing.T) {
 // TestRefreshWithIdentityDownIsTemporarilyUnavailable checks that a refresh identity-service fails, without
 // revoking, answers 503 temporarily_unavailable.
 func TestRefreshWithIdentityDownIsTemporarilyUnavailable(t *testing.T) {
-	sv := New(testURL, openPool(t, testDatabase(t)), identityDown{}, testDomain)
+	sv := New(quiet, testURL, openPool(t, testDatabase(t)), identityDown{}, testDomain)
 	_, refresh := tokensFor(t, sv, "ada")
 
 	status, body := postToken(t, sv, refreshWith(refresh))
@@ -243,7 +243,7 @@ func TestRefreshWithIdentityDownIsTemporarilyUnavailable(t *testing.T) {
 // refresh token works once identity-service is back.
 func TestRefreshTokenSurvivesIdentityFailure(t *testing.T) {
 	dbURL := testDatabase(t)
-	down := New(testURL, openPool(t, dbURL), identityDown{}, testDomain)
+	down := New(quiet, testURL, openPool(t, dbURL), identityDown{}, testDomain)
 	_, refresh := tokensFor(t, down, "ada")
 	postToken(t, down, refreshWith(refresh))
 

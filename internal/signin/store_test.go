@@ -15,6 +15,9 @@ import (
 	"github.com/kthaisociety/agneta/internal/db/dbtest"
 )
 
+// quiet is a logger that drops everything, for code under test that logs.
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
 // t0 is a fixed "now" so tests can move time forward without waiting.
 var t0 = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
@@ -24,7 +27,7 @@ func testDatabase(t *testing.T) string {
 	t.Helper()
 	dbURL := dbtest.EmptyDatabase(t)
 	pool := openPool(t, dbURL)
-	if err := db.Migrate(context.Background(), pool, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	if err := db.Migrate(context.Background(), pool, quiet); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 	pool.Close()

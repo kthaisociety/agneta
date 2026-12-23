@@ -84,7 +84,7 @@ func handler(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, save mc
 	// The fake is the only Identity until the real identity-service client exists; start refuses to run
 	// with sign-in on and IDENTITY_FAKE off.
 	fake := signin.Fake{}
-	sv := signin.New(cfg.PublicURL, pool, fake, cfg.AllowedEmailDomain)
+	sv := signin.New(logger, cfg.PublicURL, pool, fake, cfg.AllowedEmailDomain)
 	mcp := mcpserver.Handler(logger, sv.Author, save)
 	mux := http.NewServeMux()
 	fake.Register(mux)

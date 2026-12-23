@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 // Service is agneta's sign-in: the discovery documents Claude reads, the sign-in pages, and the token check
 // on /mcp.
 type Service struct {
+	logger        *slog.Logger
 	publicURL     string
 	store         *Store
 	identity      Identity
@@ -27,9 +29,16 @@ type Service struct {
 // the Advisor is; only emails in allowedDomain may sign in.
 //
 // Whenever Postgres fails, the request that needed it gets a server error (5xx) and nothing is spent: no token,
-// code or sign-in in progress is used up, and no grant ends. Postgres failing never signs anyone out.
-func New(publicURL string, pool *pgxpool.Pool, identity Identity, allowedDomain string) *Service {
-	return &Service{publicURL: publicURL, store: NewStore(pool), identity: identity, allowedDomain: allowedDomain}
+// code or sign-in in progress is used up, and no grant ends. Postgres failing never signs anyone out. The
+// failure itself goes to logger, never to the client.
+func New(logger *slog.Logger, publicURL string, pool *pgxpool.Pool, identity Identity, allowedDomain string) *Service {
+	return &Service{logger: logger, publicURL: publicURL, store: NewStore(pool), identity: identity,
+		allowedDomain: allowedDomain}
+}
+
+// storageFailed logs err, a Postgres failure behind a request that is answered with a server error.
+func (sv *Service) storageFailed(r *http.Request, err error) {
+	sv.logger.Error("sign-in storage failed", "path", r.URL.Path, "err", err)
 }
 
 // errUnavailable is what verify returns when Postgres failed. Any error but auth.ErrInvalidToken makes the SDK
@@ -37,9 +46,10 @@ func New(publicURL string, pool *pgxpool.Pool, identity Identity, allowedDomain 
 // since the SDK sends a verifier's error text to the client.
 var errUnavailable = errors.New("sign-in storage is unavailable; try again later")
 
-// unavailable answers a browser request that needed Postgres when Postgres failed: a server error, so nobody is
-// told their sign-in has ended.
-func unavailable(w http.ResponseWriter) {
+// unavailable logs err and answers a browser request that needed Postgres when Postgres failed: a server error,
+// so nobody is told their sign-in has ended.
+func (sv *Service) unavailable(w http.ResponseWriter, r *http.Request, err error) {
+	sv.storageFailed(r, err)
 	http.Error(w, "agneta can't reach its database right now. Try again in a minute.", http.StatusServiceUnavailable)
 }
 
@@ -90,10 +100,11 @@ func (sv *Service) Protect(next http.Handler) http.Handler {
 
 // verify is the auth.TokenVerifier the SDK calls with the bearer token of every /mcp request.
 // A valid token gives TokenInfo with UserID set to its grant ID; anything else is auth.ErrInvalidToken.
-func (sv *Service) verify(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+func (sv *Service) verify(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
 	grantID, ok, err := sv.store.LookupAccess(ctx, token, time.Now())
 	switch {
 	case err != nil:
+		sv.storageFailed(r, err)
 		return nil, errUnavailable
 	case !ok:
 		return nil, auth.ErrInvalidToken

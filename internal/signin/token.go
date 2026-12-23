@@ -50,7 +50,7 @@ func (sv *Service) tradeCode(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	switch {
-	case answeredFailure(w, err):
+	case sv.answeredFailure(w, r, err):
 	case !ok:
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The code is unknown, expired or already used.")
 	case !matches:
@@ -68,7 +68,7 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	old := r.PostForm.Get("refresh_token")
 	grantID, g, ok, err := sv.store.PeekRefresh(r.Context(), old, time.Now())
 	if err != nil {
-		storageError(w)
+		sv.storageError(w, r, err)
 		return
 	}
 	if !ok {
@@ -79,7 +79,7 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 	newIdentityToken, err := sv.identity.Refresh(r.Context(), g.RefreshToken)
 	if errors.Is(err, ErrRevoked) {
 		if err := sv.store.DeleteGrant(r.Context(), grantID); err != nil {
-			storageError(w)
+			sv.storageError(w, r, err)
 			return
 		}
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has been revoked. Connect again.")
@@ -103,7 +103,7 @@ func (sv *Service) refresh(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	switch {
-	case answeredFailure(w, err):
+	case sv.answeredFailure(w, r, err):
 	case !ok:
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "The refresh token was already used.")
 	default:
@@ -124,21 +124,22 @@ func writeTokens(w http.ResponseWriter, access, refresh string) {
 // answeredFailure answers a token request whose spend-and-issue transaction returned err, and reports whether it
 // did: invalid_grant when the grant ended meanwhile (errNoGrant), a server error when Postgres failed, and
 // nothing, returning false, when err is nil.
-func answeredFailure(w http.ResponseWriter, err error) bool {
+func (sv *Service) answeredFailure(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
 	case errors.Is(err, errNoGrant):
 		tokenError(w, http.StatusBadRequest, "invalid_grant", "Access has ended. Connect again.")
 	case err != nil:
-		storageError(w)
+		sv.storageError(w, r, err)
 	default:
 		return false
 	}
 	return true
 }
 
-// storageError answers a token request when Postgres failed: a server error, never invalid_grant, so Claude
-// keeps its code or refresh token and tries again.
-func storageError(w http.ResponseWriter) {
+// storageError logs err and answers a token request when Postgres failed: a server error, never invalid_grant,
+// so Claude keeps its code or refresh token and tries again.
+func (sv *Service) storageError(w http.ResponseWriter, r *http.Request, err error) {
+	sv.storageFailed(r, err)
 	tokenError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Sign-in storage is unavailable. Try again.")
 }
 

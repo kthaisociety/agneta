@@ -45,7 +45,7 @@ func (sv *Service) serveAuthorize(w http.ResponseWriter, r *http.Request) {
 		redirectURI: q.Get("redirect_uri"),
 	}, time.Now())
 	if err != nil {
-		unavailable(w)
+		sv.unavailable(w, r, err)
 		return
 	}
 	http.Redirect(w, r, sv.identity.SignInURL(state), http.StatusFound)
@@ -61,7 +61,7 @@ func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 	state := q.Get("state")
 	_, ok, err := sv.store.peekPending(r.Context(), state, time.Now())
 	if err != nil {
-		unavailable(w)
+		sv.unavailable(w, r, err)
 		return
 	}
 	if !ok {
@@ -98,7 +98,7 @@ func (sv *Service) serveCallback(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		unavailable(w)
+		sv.unavailable(w, r, err)
 		return
 	}
 	if !ok {
@@ -123,7 +123,7 @@ func expired(w http.ResponseWriter) {
 // with msg and status. If Postgres fails it answers with a server error instead.
 func (sv *Service) failPending(w http.ResponseWriter, r *http.Request, state, msg string, status int) {
 	if _, _, err := sv.store.TakePending(r.Context(), state, time.Now()); err != nil {
-		unavailable(w)
+		sv.unavailable(w, r, err)
 		return
 	}
 	http.Error(w, msg, status)

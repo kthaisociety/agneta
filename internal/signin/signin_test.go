@@ -20,13 +20,13 @@ const (
 // the same dbURL is a restart, or another replica.
 func testService(t *testing.T, dbURL string) *Service {
 	t.Helper()
-	return New(testURL, openPool(t, dbURL), Fake{}, testDomain)
+	return New(quiet, testURL, openPool(t, dbURL), Fake{}, testDomain)
 }
 
 // downService is a Service on dbURL while Postgres is down.
 func downService(t *testing.T, dbURL string) *Service {
 	t.Helper()
-	return New(testURL, closedPool(t, dbURL), Fake{}, testDomain)
+	return New(quiet, testURL, closedPool(t, dbURL), Fake{}, testDomain)
 }
 
 // protect wraps, in sv's token check, a handler that answers 200 with the caller's grant ID.
@@ -183,7 +183,7 @@ func getJSON(t *testing.T, sv *Service, path string) map[string]any {
 func TestProtectedResourceMetadata(t *testing.T) {
 	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
 		t.Run(path, func(t *testing.T) {
-			doc := getJSON(t, New(testURL, nil, Fake{}, testDomain), path)
+			doc := getJSON(t, New(quiet, testURL, nil, Fake{}, testDomain), path)
 			if doc["resource"] != testURL+"/mcp" {
 				t.Errorf("resource = %v, want %s/mcp", doc["resource"], testURL)
 			}
@@ -197,7 +197,7 @@ func TestProtectedResourceMetadata(t *testing.T) {
 
 // TestAuthServerMetadata checks the fields Claude needs to sign in with its published client ID.
 func TestAuthServerMetadata(t *testing.T) {
-	doc := getJSON(t, New(testURL, nil, Fake{}, testDomain), "/.well-known/oauth-authorization-server")
+	doc := getJSON(t, New(quiet, testURL, nil, Fake{}, testDomain), "/.well-known/oauth-authorization-server")
 	checks := map[string]any{
 		"issuer":                                testURL,
 		"authorization_endpoint":                testURL + "/oauth/authorize",

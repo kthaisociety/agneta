@@ -1,7 +1,9 @@
 package signin
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -48,7 +50,7 @@ func TestAuthorizeRejectsAnythingButClaude(t *testing.T) {
 	}
 	for name, edit := range tests {
 		t.Run(name, func(t *testing.T) {
-			rec := get(New(testURL, nil, Fake{}, testDomain), claudeAuthorize(edit))
+			rec := get(New(quiet, testURL, nil, Fake{}, testDomain), claudeAuthorize(edit))
 			if rec.Code != http.StatusBadRequest {
 				t.Errorf("status = %d, want 400", rec.Code)
 			}
@@ -60,10 +62,15 @@ func TestAuthorizeRejectsAnythingButClaude(t *testing.T) {
 }
 
 // TestAuthorizeWithPostgresDownIsAServerError checks that starting a sign-in answers a server error, not a
-// redirect, when Postgres fails.
+// redirect, when Postgres fails, and that the failure is logged.
 func TestAuthorizeWithPostgresDownIsAServerError(t *testing.T) {
-	rec := get(downService(t, testDatabase(t)), claudeAuthorize(func(q url.Values) { q.Del("resource") }))
+	var logs bytes.Buffer
+	sv := New(slog.New(slog.NewTextHandler(&logs, nil)), testURL, closedPool(t, testDatabase(t)), Fake{}, testDomain)
+	rec := get(sv, claudeAuthorize(func(q url.Values) { q.Del("resource") }))
 	isServerError(t, "authorize", rec.Code)
+	if !strings.Contains(logs.String(), "sign-in storage failed") {
+		t.Errorf("logs = %q, want the storage failure", logs.String())
+	}
 }
 
 // startSignIn sends the browser to /oauth/authorize as Claude does and returns the state agneta passed to the
