@@ -97,7 +97,7 @@ var fakePage = template.Must(template.New("fake").Parse(`<!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Fake sign-in</title>
 <h1>Fake identity-service</h1>
-<p>Local test only. Pick who you are:</p>
+<p>A stand-in for identity-service, for local work, demos and staging, never production. Use synthetic interviews only. Pick who you are:</p>
 <ul>{{range .People}}
 <li><a href="{{.Link}}">{{.Email}}</a>: {{.Note}}</li>{{end}}
 </ul>`))
